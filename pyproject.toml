@@ -70,17 +70,14 @@ exclude = [
     "libs/data/mitup_bot/migrations/versions",
 ]
 
-# StubBot deliberately mixes ExtBot with AsyncMock and replaces bot methods with mocks, so its
-# inherited `__setattr__`/`__delattr__` genuinely conflict across the two bases and its mock
-# attributes narrow what those methods accept — being both a real bot and a mock is the class's
-# whole purpose, so the LSP violation is accepted here rather than suppressed inline (a `ty: ignore`
-# would claim a false positive, and this is a true positive we opt out of for one test double).
+# StubBot deliberately mixes ExtBot with AsyncMock, whose `__setattr__`/`__delattr__` name their first
+# parameter differently. This is a true positive accepted for one test double, so it is turned off
+# here and not with a `ty: ignore`, which would claim a false positive.
 [[tool.ty.overrides]]
 include = ["tests/helpers/stub_bot.py"]
 
 [tool.ty.overrides.rules]
-invalid-method-override = "ignore"
-invalid-mutable-override = "ignore"
+lost-keyword-for-regular-parameter = "ignore"
 
 [tool.coverage.run]
 branch = true
@@ -235,12 +232,12 @@ workspace = [
 ]
 dev = [
     "pytest~=9.2.0",
-    "pytest-asyncio~=1.4.0",
+    "pytest-asyncio~=1.5.0",
     "pytest-cov~=7.1.0",
     "pytest-xdist~=3.8.0",
     "pytest-dotenv~=0.5.2",
     "pytest-json-report~=1.5.0",
-    "ty==0.0.95",
+    "ty==0.0.107",
     "freezegun~=1.5.5",
     "ruff==0.17.2",
     "boto3~=1.34",

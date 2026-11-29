@@ -1,0 +1,2 @@
+<!-- This file has no merge request number in its name because the tool that wrote it ran before the merge request existed. `mb release prepare` renames it to <MR number>.internal.md and removes this comment. -->
+Dependencies are updated: click to 8.5.1, fastapi to 0.165.0, psycopg to 3.3.9, pydantic to 2.14.4, pytest-asyncio to 1.5.0, pyyaml to 6.0.4, sqlalchemy to 2.1.9, sqlmodel to 0.0.50, ty to 0.0.107.
