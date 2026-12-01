@@ -293,7 +293,7 @@ validate-local-setup:
   needs: [] # Run immediately without waiting for previous stages
   script:
     - apt-get update && apt-get install -y --no-install-recommends libpq-dev gcc gettext git
-    - pip install --no-cache-dir uv==0.13.6
+    - pip install --no-cache-dir uv==0.13.9
     - uv sync --frozen
     - uv run mb --help
     - 'echo "feat(ci) smoke-test the commit hook" > commit-msg.txt && ! uv run mb ci check-commit commit-msg.txt'
