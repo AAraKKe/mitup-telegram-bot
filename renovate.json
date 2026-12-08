@@ -96,6 +96,13 @@
       "groupName": "Python dependencies"
     },
     {
+      "description": "python-telegram-bot 22.8 requires httpx below 0.29. Delete this rule in the merge request that upgrades to a python-telegram-bot release needing httpx 0.29",
+      "matchPackageNames": [
+        "httpx"
+      ],
+      "allowedVersions": "<0.29"
+    },
+    {
       "description": "Silence ruff's noisy patch stream. NOTE: do not add ty here — ty is pre-1.0 (0.0.x), so Renovate classifies every ty release as a patch bump; disabling patch would suppress all ty updates.",
       "matchPackageNames": [
         "ruff"
@@ -132,9 +139,10 @@
       ]
     },
     {
-      "description": "Group Python version updates",
+      "description": "Group Python version updates: the Docker and CI images, ruff's target-version, and every member's requires-python (bumped by the pep621 manager, which also refreshes uv.lock)",
       "matchManagers": [
-        "custom.regex"
+        "custom.regex",
+        "pep621"
       ],
       "matchDepNames": [
         "python"
@@ -154,7 +162,8 @@
     {
       "description": "A new Python minor waits until the slim and Lambda base images are published for it",
       "matchManagers": [
-        "custom.regex"
+        "custom.regex",
+        "pep621"
       ],
       "matchDepNames": [
         "python"
@@ -179,19 +188,31 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Update Python version across the codebase",
+      "description": "Update the Python version in the Docker and CI images. requires-python is bumped by the pep621 manager instead",
       "managerFilePatterns": [
-        "/(^|/)pyproject\\.toml$/",
         "/(^|/)Dockerfile(\\..+)?$/",
         "/^\\.gitlab/ci/test\\.yml$/"
       ],
       "matchStrings": [
-        "requires-python = \">=(?<currentValue>[0-9]+\\.[0-9]+)\"",
-        "Programming Language :: Python :: (?<currentValue>[0-9]+\\.[0-9]+)",
         "FROM python:(?<currentValue>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)-slim-bookworm",
         "FROM public\\.ecr\\.aws/lambda/python:(?<currentValue>[0-9]+\\.[0-9]+)",
         "image: python:(?<currentValue>[0-9]+\\.[0-9]+)-bookworm"
       ],
+      "depNameTemplate": "python",
+      "datasourceTemplate": "python-version",
+      "versioningTemplate": "python"
+    },
+    {
+      "customType": "regex",
+      "description": "Update ruff's target-version, which writes the Python version without the dot",
+      "managerFilePatterns": [
+        "/^pyproject\\.toml$/"
+      ],
+      "matchStrings": [
+        "target-version = \"py(?<major>3)(?<minor>[0-9]+)\""
+      ],
+      "currentValueTemplate": "{{{major}}}.{{{minor}}}",
+      "autoReplaceStringTemplate": "target-version = \"py{{{replace '[.]' '' newValue}}}\"",
       "depNameTemplate": "python",
       "datasourceTemplate": "python-version",
       "versioningTemplate": "python"

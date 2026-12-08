@@ -2,7 +2,7 @@
 name = "mitup-bot-app"
 version = "0.0.1"
 description = "The mitup Telegram bot application: the PTB runtime, the FastAPI webhook server, and the feature handlers"
-requires-python = ">=3.14"
+requires-python = "==3.14.*"
 dependencies = [
     "python-telegram-bot[ext]==22.8",
     "click==8.5.1",

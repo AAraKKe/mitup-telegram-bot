@@ -104,8 +104,8 @@ exclude_also = [
 [tool.ruff]
 # Pin the target explicitly: the virtual root has no [project].requires-python for ruff to infer
 # from, so without this ruff falls back to an older default and flags PEP 649 deferred annotations
-# (unquoted forward references) as F821 and version-gated import sorting. Keep in step with the
-# members' requires-python.
+# (unquoted forward references) as F821 and version-gated import sorting. Renovate bumps it in the
+# same merge request as the members' requires-python.
 target-version = "py314"
 line-length = 120
 indent-width = 4

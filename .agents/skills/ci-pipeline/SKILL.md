@@ -39,6 +39,11 @@ uv is pinned with the exact form `pip install --no-cache-dir uv==X.Y.Z` in every
 manager only recognizes that exact uv form and bumps every site together, so a new uv install must
 copy it or it drifts unpinned.
 
+Every member pins one Python minor with `requires-python = "==X.Y.*"`, the version the images
+ship. A new minor arrives as one Renovate merge request that bumps the Docker and CI images, ruff's
+`target-version` and every member's `requires-python`, and regenerates `uv.lock`. Keep the
+`==X.Y.*` form: Renovate never proposes a bump for an open lower bound such as `>=X.Y`.
+
 Because the image bakes in dependencies, it must be rebuilt when dependency metadata changes. The
 `workflow.rules` in `base.yml` watch the `.ci-docker-files` anchor (the CI Dockerfile, `uv.lock`,
 the root and every member `pyproject.toml`, and the CI YAML). When an MR touches one of those,
