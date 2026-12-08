@@ -42,6 +42,8 @@ again as soon as `mb` imports.
 
 ## Dependency edits (pyproject.toml + uv.lock)
 
+Prefer an exact `==` pin for every direct dependency (`uv add` writes `>=x.y` unless you pass the preview option `--bounds exact`). Renovate's grouped "Python dependencies" MR then proposes every direct bump with its release notes, and the weekly lock file maintenance MR only moves transitive dependencies. A looser range is fine when there is a reason for it; transitive dependencies are never pinned by us.
+
 After editing any `pyproject.toml` (root or a `tools/*` workspace member), regenerate and stage the lock **in the same commit**:
 
 ```bash
