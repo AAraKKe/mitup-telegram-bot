@@ -85,9 +85,12 @@ This site is built with Zensical. Preview it with live reload while you write, a
 ```bash
 uv run mb docs serve        # live-reload preview
 uv run mb docs build        # build the static site
+uv run mb docs diff         # compare the rendered site with origin/main
 ```
 
 A pre-commit hook runs `mb docs build` whenever you touch `docs/` or `zensical.toml`, so a broken build never reaches a merge request.
+
+`mb docs diff` builds the site from your working tree and from `origin/main` (or `--base <ref>`), each with its own locked dependencies, and writes the differences in the rendered HTML and CSS to `docs-diff.txt`. Every merge request runs the same comparison against its base and posts the result as a comment, so a dependency update that changes the site shows up in review.
 
 ## CI checks
 

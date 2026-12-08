@@ -39,6 +39,7 @@ dist
 
 # Ignore docs site
 site
+docs-diff.txt
 
 # Do not store mo binay files, should be build on the fly by CI
 *.mo

@@ -20,6 +20,28 @@ build-docs:
     - changes:
         paths: !reference [.docs-files]
 
+# Builds the site at the MR's diff base (with that commit's own uv.lock, in its own environment) and
+# at the MR, then keeps one self-updating MR comment with the rendered HTML and CSS differences.
+# Exit code 3 (the sites differ) and 4 (the comment could not be posted) only warn; a crashed docs
+# build fails the job. Posting needs the same MITUP_GITLAB_API_TOKEN variable as lock-diff-comment.
+docs-snapshot-diff:
+  stage: test
+  needs: [{job: build-docker-ci, optional: true}]
+  script:
+    - uv run mb ci comment-docs-diff
+  allow_failure:
+    exit_codes: [3, 4]
+  artifacts:
+    when: always
+    expose_as: "Docs snapshot diff"
+    paths:
+      - docs-diff.txt
+    expire_in: 1 week
+  rules:
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
 ## -------------- Documentation ---------------
 # Run after deploy to be sure that documentation is not updated until the bot has been updated
 .push-docs: &push-docs

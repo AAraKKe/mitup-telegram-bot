@@ -6,6 +6,7 @@ import typer
 from . import (
     changelog_check,
     commit_check,
+    docs_diff,
     import_isolation,
     language_matrix,
     lock_check,
@@ -44,6 +45,12 @@ def check_changelog():
 def comment_lock_diff():
     """Post or update the MR comment summarizing uv.lock package changes, transitive included."""
     raise typer.Exit(lock_diff.comment_lock_diff())
+
+
+@app.command("comment-docs-diff")
+def comment_docs_diff():
+    """Diff the rendered docs site against the MR's diff base and post or update the MR comment."""
+    raise typer.Exit(docs_diff.comment_docs_diff())
 
 
 @app.command("check-ty-ignores")

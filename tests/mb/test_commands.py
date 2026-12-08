@@ -6,7 +6,7 @@ from command_recording import CommandRecorder
 from mb.main import app
 from typer.testing import CliRunner
 
-from mb import console, runner
+from mb import console, docs_diff, runner
 
 cli = CliRunner()
 
@@ -29,6 +29,18 @@ def test_ci_group_is_still_invokable(recorder: CommandRecorder):
     assert result.exit_code == 0
     # The check runs natively (the recorder's tmp repo root has no sources to scan)
     assert recorder.commands == []
+
+
+def test_docs_diff_compares_against_the_given_base(recorder: CommandRecorder, monkeypatch: pytest.MonkeyPatch):
+    compared: list[str] = []
+    monkeypatch.setattr(
+        docs_diff, "run_docs_diff", lambda base: compared.append(base) or docs_diff.DIFF_FOUND_EXIT_CODE
+    )
+
+    result = cli.invoke(app, ["docs", "diff", "--base", "v3.0.0"])
+
+    assert result.exit_code == docs_diff.DIFF_FOUND_EXIT_CODE
+    assert compared == ["v3.0.0"]
 
 
 def test_lint_defaults_to_plain_ruff_check(recorder: CommandRecorder):
