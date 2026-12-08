@@ -6,8 +6,8 @@ user-invocable: false
 
 # CI Pipeline
 
-The CI runs on GitLab CI/CD. The root `.gitlab-ci.yml` only `include`s the component files under
-`.gitlab/ci/` (plus the GitLab-provided SAST / Dependency-Scanning / Secret-Detection templates).
+The CI runs on GitLab CI/CD. The root `.gitlab-ci.yml` `include`s the component files under
+`.gitlab/ci/` plus the GitLab-provided security templates (see [Security scanning](#security-scanning)).
 Every job runs on a project-built image and drives the repo through the `mb` dev CLI (`tools/mb/`),
 never `python` directly.
 
@@ -229,6 +229,16 @@ The hourly pipeline schedule targets the default branch and must define
 `SECRET_DETECTION_DISABLED` (all `"true"`) as schedule variables — the GitLab security templates
 don't honor the repo's schedule exclusions, and those documented kill-switch variables are what
 keeps the scanners off the hourly run.
+
+## Security scanning
+
+The root `.gitlab-ci.yml` includes GitLab's SAST and Secret Detection templates and the
+SBOM-based `Jobs/Dependency-Scanning.v2` template, whose `dependency-scanning` job reads `uv.lock`
+and checks it for known vulnerabilities. Its Python resolution job is disabled through the
+`disabled_resolution_jobs` input because it would resolve `pyproject.toml` with pip-compile
+instead of the lock. Template jobs are tuned by overriding them in the root file
+(`dependency-scanning` gets `needs: []`). Never add a root `stages:` key there: it replaces the
+list in `base.yml`, and the GitLab "Configure with a merge request" button adds one.
 
 ## Running validation locally
 

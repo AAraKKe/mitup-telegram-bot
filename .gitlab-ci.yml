@@ -24,5 +24,12 @@ include:
   - local: .gitlab/ci/crowdin.yml
   # Security templates
   - template: Security/SAST.gitlab-ci.yml
-  - template: Security/Dependency-Scanning.gitlab-ci.yml
   - template: Security/Secret-Detection.gitlab-ci.yml
+  - template: Jobs/Dependency-Scanning.v2.gitlab-ci.yml
+    inputs:
+      # The analyzer reads uv.lock directly; the python resolution job would pip-compile pyproject.toml instead.
+      disabled_resolution_jobs: python
+
+# The scanner uses its own image, so it needs nothing from earlier stages.
+dependency-scanning:
+  needs: []
