@@ -225,10 +225,12 @@ Two jobs drive the Crowdin round-trip through `mb locales push` / `mb locales pu
   the label resumes the hourly rebuilds — which discard any manual commits on the branch.
 
 The hourly pipeline schedule targets the default branch and must define
-`SCHEDULE_REASON="crowdin-sync"` plus `SAST_DISABLED`, `DEPENDENCY_SCANNING_DISABLED` and
-`SECRET_DETECTION_DISABLED` (all `"true"`) as schedule variables — the GitLab security templates
-don't honor the repo's schedule exclusions, and those documented kill-switch variables are what
-keeps the scanners off the hourly run.
+`SCHEDULE_REASON="crowdin-sync"` plus `SAST_DISABLED` and `SECRET_DETECTION_DISABLED` (both
+`"true"`) as schedule variables. The GitLab security templates don't honor the repo's schedule
+exclusions, and those documented kill-switch variables are what keeps those scanners off the
+hourly run. Never add `DEPENDENCY_SCANNING_DISABLED`: the merge request license widget compares
+against the latest default-branch pipeline, which is usually this schedule, and without its
+license report every MR shows all licenses as found "for the source branch only".
 
 ## Security scanning
 
