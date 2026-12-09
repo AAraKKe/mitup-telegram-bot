@@ -13,6 +13,7 @@ from mitup_bot.utils import (
     MeetingAttachMessages,
     MeetingCardSectionMessages,
     MeetingDisplayMessages,
+    MeetingInviteMessages,
     MeetingJoinMessages,
 )
 from mitup_bot.utils import callbacks as cb
@@ -225,6 +226,16 @@ def left_view(meeting: Meetup, lang: str) -> MitupView:
     the user has just stopped being.
     """
     body = title_content(meeting).wrap(RichTag.H2).append(MeetingJoinMessages.LEFT_CONFIRMATION.rich(lang=lang))
+    return MitupView(body, []).with_back_button(ButtonMessages.MAIN_MENU, lang, cb.MAIN_MENU)
+
+
+def invitation_recorded_view(meeting: Meetup, lang: str, guest_name: str, *, waiting_list: bool) -> MitupView:
+    """The screen an inviter who neither owns nor joined the meeting gets once their guest is added: the
+    meeting's title, the list the guest landed on, and the Main menu button, with no card to act on."""
+    recorded = (
+        MeetingInviteMessages.RECORDED_ON_WAITING_LIST if waiting_list else MeetingInviteMessages.RECORDED_ON_GUEST_LIST
+    )
+    body = title_content(meeting).wrap(RichTag.H2).append(recorded.rich(lang=lang, name=guest_name))
     return MitupView(body, []).with_back_button(ButtonMessages.MAIN_MENU, lang, cb.MAIN_MENU)
 
 

@@ -828,6 +828,37 @@ async def test_shared_meeting_returns_inactive_meeting_when_active_is_not_requir
     assert result == inactive_meeting
 
 
+BOT_CHAT_TAP = UpdateRequest(callback_query=cb.JOIN.with_id(7), from_bot_chat=True)
+
+
+@pytest.mark.parametrize("update", [BOT_CHAT_TAP], indirect=True)
+async def test_meeting_interaction_allowed_denies_an_inviter_on_an_untracked_bot_chat_card(
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    update: Update,
+):
+    """Having invited a guest gives no claim on the meeting: only owning it or being on it does."""
+    meeting = create_meetup(id=7, owner=other_owner(), title="Private")
+    guest = create_user(id=50, tg_user_id=-1, first_name="Guest")
+    create_joined_link(user=guest, meetup=meeting, invited_by=user_with_settings)
+
+    assert await guards.meeting_interaction_allowed(mock_session, user_with_settings, meeting, update) is False
+
+
+@pytest.mark.parametrize("update", [BOT_CHAT_TAP], indirect=True)
+@pytest.mark.parametrize("is_waiting_list", [False, True], ids=["joined", "waiting_list"])
+async def test_meeting_interaction_allowed_accepts_a_member_on_an_untracked_bot_chat_card(
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    update: Update,
+    is_waiting_list: bool,
+):
+    meeting = create_meetup(id=7, owner=other_owner(), title="Private")
+    create_joined_link(user=user_with_settings, meetup=meeting, is_waiting_list=is_waiting_list)
+
+    assert await guards.meeting_interaction_allowed(mock_session, user_with_settings, meeting, update) is True
+
+
 # --- Shared surfaces: a caller without an account ------------------------------------------------
 
 INLINE_TAP = UpdateRequest(callback_query=cb.ATTACH_TO_CHAT.with_id(7), from_bot_chat=False)

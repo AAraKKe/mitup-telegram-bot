@@ -10,7 +10,7 @@ msgstr ""
 "Project-Id-Version: mitup_bot 0.0.1\n"
 "Report-Msgid-Bugs-To: https://gitlab.com/meetupbot/mitup-telegram-bot/issues/new\n"
 "POT-Creation-Date: 2024-10-05 16:34+0100\n"
-"PO-Revision-Date: 2026-11-14 16:10\n"
+"PO-Revision-Date: 2026-12-08 23:42\n"
 "Language: en\n"
 "MIME-Version: 1.0\n"
 "X-Crowdin-SourceKey: msgstr\n"
@@ -696,6 +696,16 @@ msgstr "Continue in Private\n\nPlease switch to our private chat to send me the 
 
 msgid "MeetingInviteMessages.SUCCESS"
 msgstr "<b>List Updated</b>\n\nUser <b>${name}</b> has been added to the meeting <b>${meeting_title}</b>."
+
+#. Shown under a meeting's title once you add a guest to a meeting you have not joined.
+#. ${name} is the guest.
+msgid "MeetingInviteMessages.RECORDED_ON_GUEST_LIST"
+msgstr "Invitation recorded. <b>${name}</b> is on the guest list."
+
+#. Shown under a meeting's title once you add a guest to a full meeting you have not joined.
+#. ${name} is the guest, who goes to the waiting list.
+msgid "MeetingInviteMessages.RECORDED_ON_WAITING_LIST"
+msgstr "Invitation recorded. <b>${name}</b> is on the waiting list."
 
 msgid "MeetingInviteMessages.MEETING_FULL"
 msgstr "No Spots Left\n\nThe guest list is currently full. You cannot add anyone else unless a spot opens up."

@@ -456,15 +456,15 @@ async def meeting_interaction_allowed(
     message-bound arms below stand on.
 
     The caller is allowed when the meeting is public, when they own it, when they already have a
-    membership (including the waiting list), when they invited somebody into it, when the tapped
-    message is a tracked message of this meeting, when the meeting already has a tracked message in
-    this chat, or when the tapped shared card is claimed by this meeting. Every one of those reads
-    is rooted at the meeting, so `user` needs no loaded collections here.
+    membership (including the waiting list), when the tapped message is a tracked message of this
+    meeting, when the meeting already has a tracked message in this chat, or when the tapped shared
+    card is claimed by this meeting. Every one of those reads is rooted at the meeting, so `user`
+    needs no loaded collections here.
 
-    `user` is `None` when the Telegram user tapping has no account. They own nothing, hold no
-    membership and have invited nobody, so the three user-rooted arms short-circuit and the only
-    ways past are the meeting's own `public` flag and the message-bound arms — which is exactly the
-    "you are tapping a real card this meeting claims" test.
+    `user` is `None` when the Telegram user tapping has no account. They own nothing and hold no
+    membership, so the two user-rooted arms short-circuit and the only ways past are the meeting's
+    own `public` flag and the message-bound arms, which is exactly the "you are tapping a real card
+    this meeting claims" test.
 
     The claim on a shared card is recorded when the card is sent, by the `chosen_inline_result`
     handler — so a card that no meeting claims authorizes nothing: an attacker can share a card of
@@ -478,9 +478,7 @@ async def meeting_interaction_allowed(
     if meeting.public:
         return True
 
-    if user is not None and (
-        meeting.is_owned_by(user) or meeting.has_participant(user.db_id) or meeting.has_invited_participant(user.db_id)
-    ):
+    if user is not None and (meeting.is_owned_by(user) or meeting.has_participant(user.db_id)):
         return True
 
     if meeting.message_from_update(update) is not None:

@@ -298,6 +298,77 @@ async def test_complete_user_invitation(
     assert invited_link.invited_by.id == user_with_settings.id
 
 
+INVITE_STEPS = [
+    ConversationStep.callback(cb.INVITE.with_id(MEETING_ID), expected_state=ConversationInviteState.NAME),
+    ConversationStep.message("Bruce Wayne", expected_state=ConversationInviteState.CONFIRMATION),
+    ConversationStep.callback(cb.CONFIRM_INVITE_USER.with_id(MEETING_ID)),
+]
+
+
+@pytest.mark.parametrize("waiting_list", [False, True], ids=["guest_list", "waiting_list"])
+async def test_inviter_not_on_the_meeting_is_left_without_its_card(
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    conversation: ConversationTester,
+    meeting: Meetup,
+    caplog: pytest.LogCaptureFixture,
+    waiting_list: bool,
+):
+    """An inviter who neither owns nor joined the meeting gets a confirmation with only the Main menu button."""
+    caplog.set_level(logging.INFO)
+    owner = create_user(id=456, tg_user_id=456, first_name="Other owner")
+    mock_session.add_user(user_with_settings)
+    setup_db(mock_session, owner, meeting)
+    # Being public is what lets a card of this meeting authorize a caller with no part in it.
+    meeting.public = True
+    if waiting_list:
+        fill_meeting(meeting)
+        meeting.waiting_list = True
+
+    result = await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=INVITE_STEPS)
+
+    confirm_context = result.last_context
+    lang = user_with_settings.lang
+    confirm_context.api.assert_edit_message_called(
+        confirm_context.get_update(),
+        meeting_views.invitation_recorded_view(meeting, lang, "Bruce Wayne", waiting_list=waiting_list),
+    )
+    edited_view = confirm_context.api.call_args("edit_message").kwargs["view"]
+    assert edited_view.menu == views_factory.main_menu_back_rows(lang)
+
+    [invited_link] = meeting.joined_links
+    assert invited_link.user.first_name == "Bruce Wayne"
+    assert invited_link.invited_by is user_with_settings
+    assert invited_link.is_waiting_list is waiting_list
+    assert log_record(caplog, "Meeting invitation confirmed").__dict__["destination"] == "invitation_recorded"
+
+
+async def test_inviter_on_the_waiting_list_keeps_the_meeting_card(
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    conversation: ConversationTester,
+    meeting: Meetup,
+    caplog: pytest.LogCaptureFixture,
+):
+    """A place on the waiting list counts as being on the meeting, so the card stays."""
+    caplog.set_level(logging.INFO)
+    owner = create_user(id=456, tg_user_id=456, first_name="Other owner")
+    mock_session.add_user(user_with_settings)
+    create_joined_link(user=user_with_settings, meetup=meeting, is_waiting_list=True)
+    setup_db(mock_session, owner, meeting)
+
+    result = await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=INVITE_STEPS)
+
+    confirm_context = result.last_context
+    expected_view = meeting_views.external_view(meeting).with_context(
+        MeetingInviteMessages.SUCCESS.rich(
+            lang=user_with_settings.lang, name="Bruce Wayne", meeting_title=meeting.title
+        )
+    )
+    confirm_context.api.assert_edit_message_called(confirm_context.get_update(), expected_view)
+    assert log_record(caplog, "Meeting invitation confirmed").__dict__["destination"] == "meeting_view"
+
+
 async def test_invite_confirm_loads_meeting_with_row_lock(
     mock_session: MockDbSession,
     user_with_settings: User,

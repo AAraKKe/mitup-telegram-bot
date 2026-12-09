@@ -287,14 +287,6 @@ class Meetup(BaseModel, SQLModel, table=True):
     def has_participant(self, user_id: int) -> bool:
         return any(link.user.db_id == user_id for link in self.joined_links)
 
-    def has_invited_participant(self, user_id: int) -> bool:
-        """Return True when the user brought someone into this meeting through the invite flow.
-
-        An inviter is a stakeholder without being a participant: the invite flow leaves them holding
-        the meeting card in their bot chat, so they keep acting on a meeting they never joined.
-        """
-        return any(link.invited_by is not None and link.invited_by.id == user_id for link in self.joined_links)
-
     def remove_participant(self, participant: JoinedUsers) -> list[JoinedUsers]:
         """Remove a participant and move the waiting list up into any place that frees, returning who moved."""
         self.joined_links.remove(participant)

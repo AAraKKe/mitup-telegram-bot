@@ -583,6 +583,12 @@ msgstr "Continuar no privado\n\nPor favor, mude para nosso chat privado para me 
 msgid "MeetingInviteMessages.SUCCESS"
 msgstr "<b>Lista atualizada</b>\n\nAdicionamos <b>${name}</b> ao evento <b>${meeting_title}</b>."
 
+msgid "MeetingInviteMessages.RECORDED_ON_GUEST_LIST"
+msgstr "Convite registrado. <b>${name}</b> está na lista de convidados."
+
+msgid "MeetingInviteMessages.RECORDED_ON_WAITING_LIST"
+msgstr "Convite registrado. <b>${name}</b> está na lista de espera."
+
 msgid "MeetingInviteMessages.MEETING_FULL"
 msgstr "Sem vagas\n\nA lista de convidados está cheia. Você não pode adicionar mais ninguém, a menos que uma vaga abra."
 

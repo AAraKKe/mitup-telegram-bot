@@ -647,6 +647,12 @@ class MeetingInviteMessages(MessageBase):
     OPEN_CHAT = "Start Private Chat\n\nTo add participants, you need to open a chat with me first."
     GO_PRIVATE = "Continue in Private\n\nPlease switch to our private chat to send me the name."
     SUCCESS = "<b>List Updated</b>\n\nUser <b>${name}</b> has been added to the meeting <b>${meeting_title}</b>."
+    # TRANSLATORS: Shown under a meeting's title once you add a guest to a meeting you have not joined.
+    # TRANSLATORS: ${name} is the guest.
+    RECORDED_ON_GUEST_LIST = "Invitation recorded. <b>${name}</b> is on the guest list."
+    # TRANSLATORS: Shown under a meeting's title once you add a guest to a full meeting you have not joined.
+    # TRANSLATORS: ${name} is the guest, who goes to the waiting list.
+    RECORDED_ON_WAITING_LIST = "Invitation recorded. <b>${name}</b> is on the waiting list."
     # The three rejections below are shown only as plain callback-query alerts (max 200 characters),
     # like OPEN_CHAT and GO_PRIVATE above, so they must stay entity-free: Telegram renders no
     # formatting in an alert, and an inline-formatting tag here reaches the caller as a fault instead

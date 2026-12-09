@@ -15,6 +15,7 @@ from mitup_bot.utils.messages import (
     MeetingAttachMessages,
     MeetingCardSectionMessages,
     MeetingDisplayMessages,
+    MeetingInviteMessages,
     MeetingJoinMessages,
 )
 from mitup_bot.views import meeting as meeting_views
@@ -603,6 +604,38 @@ def test_the_leave_confirmation_screen_uses_the_language_of_the_user_who_left_no
 
     assert view.menu[0][0].text == ButtonMessages.MAIN_MENU.back(lang="de_DE")
     assert view.menu[0][0].text != ButtonMessages.MAIN_MENU.back(lang=meeting.lang)
+
+
+# --- The screen shown to an inviter who is not on the meeting ---
+
+
+@pytest.mark.parametrize(
+    "waiting_list, recorded",
+    [
+        [False, MeetingInviteMessages.RECORDED_ON_GUEST_LIST],
+        [True, MeetingInviteMessages.RECORDED_ON_WAITING_LIST],
+    ],
+    ids=["guest_list", "waiting_list"],
+)
+def test_the_invitation_recorded_screen_names_the_meeting_and_where_the_guest_landed(
+    lang: str, waiting_list: bool, recorded: MeetingInviteMessages
+):
+    meeting = owned_meeting(lang=lang)
+
+    view = meeting_views.invitation_recorded_view(meeting, lang, "Bruce Wayne", waiting_list=waiting_list)
+
+    assert view.message.html.startswith("<h2>")
+    assert meeting.plain_title in view.message.text
+    assert recorded.rich(lang=lang, name="Bruce Wayne").text in view.message.text
+
+
+def test_the_invitation_recorded_screen_carries_only_the_main_menu_button(lang: str):
+    """No card is left with an inviter who has no part in the meeting, so nothing on it acts on the meeting."""
+    meeting = owned_meeting(lang=lang)
+
+    view = meeting_views.invitation_recorded_view(meeting, lang, "Bruce Wayne", waiting_list=False)
+
+    assert view.menu == [[ButtonConfig(text=ButtonMessages.MAIN_MENU.back(lang=lang), callback_data=cb.MAIN_MENU)]]
 
 
 # --- The keyboard the shared card carries ---

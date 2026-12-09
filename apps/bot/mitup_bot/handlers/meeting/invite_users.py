@@ -291,6 +291,8 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
             )
             return ConversationHandler.END
 
+        inviter_on_meeting = meeting.is_owned_by(user) or meeting.has_participant(user.db_id)
+
         # ensure_invitations_open validated join_allowed under the per-meeting row lock we still
         # hold, so add_participant cannot come back empty here — a None from racy_flush can only
         # mean the uniqueness constraint rejected a duplicate membership.
@@ -328,15 +330,21 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
             invited_user_id=invited_user.id,
             invited_user_name_len=len(invited_user_name),
             is_waiting_list=joined_link.is_waiting_list,
+            destination="meeting_view" if inviter_on_meeting else "invitation_recorded",
             outcome="membership_created",
         )
 
-        message = MeetingInviteMessages.SUCCESS.rich(
-            lang=user.lang, name=invited_user_name, meeting_title=title_content(meeting)
-        )
-        await context.api.edit_message(
-            update=update, view=meeting_views.view_for(meeting, user).with_context(message=message)
-        )
+        # Only the owner and the people on the meeting are left holding its card.
+        if inviter_on_meeting:
+            message = MeetingInviteMessages.SUCCESS.rich(
+                lang=user.lang, name=invited_user_name, meeting_title=title_content(meeting)
+            )
+            view = meeting_views.view_for(meeting, user).with_context(message=message)
+        else:
+            view = meeting_views.invitation_recorded_view(
+                meeting, user.lang, invited_user_name, waiting_list=joined_link.is_waiting_list
+            )
+        await context.api.edit_message(update=update, view=view)
 
         # Clean the stored data related to the conversation
         context.clean_user_data([ContextId.INVITE_USERS])

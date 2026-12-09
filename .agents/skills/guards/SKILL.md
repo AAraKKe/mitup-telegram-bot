@@ -150,8 +150,8 @@ the guard returns.
 Step 2 is `meeting_interaction_allowed`, available on its own as a predicate. The meeting id arrives
 in client-supplied callback data, so it proves nothing: what the predicate authorizes is the *message
 the tap came from*, which Telegram fills in. It allows public meetings, owners, members (waiting list
-included), inviters, a tracked message of this meeting, a meeting already tracked in this chat, and a
-shared card claimed by this meeting. A shared card is claimed when it is sent, by the
+included), a tracked message of this meeting, a meeting already tracked in this chat, and a shared
+card claimed by this meeting. A shared card is claimed when it is sent, by the
 `chosen_inline_result` handler — an unclaimed inline message authorizes nothing, since anyone can
 produce one by sharing a card of their own.
 
@@ -167,10 +167,10 @@ point keep their `User` guarantee without doing anything. The flag widens the ty
 no branch inside the guard. Set it where a surface means to serve a caller with no account, which
 also makes that capability visible at the call site instead of only in the signature.
 
-The three user-rooted arms of `meeting_interaction_allowed` (owns it, has a membership, invited
-somebody) short-circuit for them, leaving the meeting's `public` flag and the message-bound arms —
-so an anonymous caller gets through on "you are tapping a real card this meeting claims" and nothing
-else. All three `SharedMeetingError` subclasses take `user_db_id: int | None` to name them.
+The two user-rooted arms of `meeting_interaction_allowed` (owns it, has a membership) short-circuit
+for them, leaving the meeting's `public` flag and the message-bound arms, so an anonymous caller gets
+through on "you are tapping a real card this meeting claims" and nothing else. All three
+`SharedMeetingError` subclasses take `user_db_id: int | None` to name them.
 
 Attach-to-chat is the surface that relies on this — the "Make it searchable" button renders on every
 card that is not already searchable, so the caller is whoever received it.

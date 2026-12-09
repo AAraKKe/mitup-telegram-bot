@@ -9,7 +9,7 @@ One module per surface, plus the pieces they share:
 - `owner_card`: the owner's card, where each field carries the chip that edits it.
 - `attendees`: the participants section of that card.
 - `shared_card`: the meeting as everyone else sees it, in the bot chat and inline, and the
-  screen shown after leaving it from the bot chat.
+  screens shown after leaving it or inviting a guest into it from the bot chat.
 - `delete_prompt`: the card of a meeting about to be deleted, closed by the two keys deciding it.
 - `list_card`: the meeting as one section of a list screen.
 - `notifications`: the cards telling a participant their meeting is about to start, or has,
@@ -31,6 +31,7 @@ __all__ = (
     "images_locked_view",
     "images_view",
     "inline_view",
+    "invitation_recorded_view",
     "keyboard_for_update",
     "left_view",
     "list_heading",
@@ -61,6 +62,7 @@ from .shared_card import (
     external_view,
     fitted_shared_body,
     inline_view,
+    invitation_recorded_view,
     left_view,
     shared_body,
 )
