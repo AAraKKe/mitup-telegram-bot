@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import datetime as dt
 import re
@@ -20,6 +21,7 @@ from mitup_bot.monitoring import Feature, MetricKey
 from mitup_bot.patreon import PatreonClient, PatreonRuntime, TokenPair, oauth, pairing
 from mitup_bot.patreon.models import IdentityAttributes, IdentityData, IdentityResponse
 from mitup_bot.web import patreon as web_patreon
+from mitup_bot.web.code_exchanges import CODE_EXCHANGES
 from mitup_bot.web.patreon import (
     CallbackOutcome,
     PatreonCallbackParams,
@@ -96,6 +98,17 @@ def reset_patreon() -> Iterator[None]:
         PatreonRuntime.config = saved
 
 
+@pytest.fixture(autouse=True)
+def forget_exchanged_codes() -> Iterator[None]:
+    CODE_EXCHANGES.attempts.clear()
+    FakePatreonClient.exchange_calls = 0
+    FakePatreonClient.exchange_gate = None
+    yield
+    CODE_EXCHANGES.attempts.clear()
+    FakePatreonClient.exchange_gate = None
+    FakePatreonClient.exchange_error = None
+
+
 @pytest.fixture
 def ptb_app() -> MagicMock:
     app = build_ptb_app_mock()
@@ -114,6 +127,8 @@ class FakePatreonClient:
 
     identity = IdentityResponse(data=IdentityData(id="patreon-1", attributes=IdentityAttributes(full_name="Ada L")))
     exchange_error: Exception | None = None
+    exchange_calls = 0
+    exchange_gate: asyncio.Event | None = None
 
     def __init__(self, config: object, *, transport: object = None):
         pass
@@ -125,6 +140,9 @@ class FakePatreonClient:
         pass
 
     async def exchange_code(self, code: str) -> TokenPair:
+        FakePatreonClient.exchange_calls += 1
+        if self.exchange_gate is not None:
+            await self.exchange_gate.wait()
         if self.exchange_error is not None:
             raise self.exchange_error
         return TokenPair("access", "refresh", dt.datetime.now(dt.UTC))
@@ -655,3 +673,173 @@ async def test_an_endpoints_patreon_round_trips_land_on_the_requests_metrics_cli
     # The code exchange and the identity read are two round-trips, each with its own sample.
     metrics.assert_emitted(name="PatreonApiFault", times=2)
     metrics.assert_emitted(name="PatreonApiFault", value=0, times=2)
+
+
+# --- Repeated callbacks ---
+
+
+def assert_neutral_repeat_page(repeat_text: str, first_text: str):
+    assert "already used" in repeat_text
+    assert pairing.PAIRING_DEEP_LINK_PREFIX not in repeat_text
+    assert rendered_pairing_code(first_text) not in repeat_text
+
+
+async def test_repeat_after_success_renders_a_neutral_page_without_calling_patreon_again(
+    web_app: FastAPI,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    FakePatreonClient.exchange_error = None
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+    params = {"code": "the-code", "state": oauth.encode_state(patreon_config)}
+
+    with capture_logs(processors=[merge_contextvars]) as logs:
+        async with build_web_client(web_app) as client:
+            first = await client.get("/patreon/callback", params=params)
+            second = await client.get("/patreon/callback", params=params)
+
+    assert second.status_code == 200
+    assert_neutral_repeat_page(second.text, first.text)
+    assert FakePatreonClient.exchange_calls == 1
+    staged_link(staging_session)
+    repeat = one_log(logs, "Repeated Patreon callback")
+    assert repeat["log_level"] == "info"
+    assert repeat["reason"] == "exchange_completed"
+    assert not [entry for entry in logs if entry["log_level"] in ("error", "exception")]
+    assert "the-code" not in str(logs)
+
+
+async def test_concurrent_duplicate_waits_for_the_first_exchange_and_shows_the_neutral_page(
+    web_app: FastAPI,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    FakePatreonClient.exchange_error = None
+    FakePatreonClient.exchange_gate = asyncio.Event()
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+    params = {"code": "the-code", "state": oauth.encode_state(patreon_config)}
+
+    with capture_logs(processors=[merge_contextvars]) as logs:
+        async with build_web_client(web_app) as client:
+            first = asyncio.create_task(client.get("/patreon/callback", params=params))
+            while FakePatreonClient.exchange_calls == 0:
+                await asyncio.sleep(0)
+            second = asyncio.create_task(client.get("/patreon/callback", params=params))
+            while not [entry for entry in logs if entry["event"] == "Repeated Patreon callback"]:
+                await asyncio.sleep(0)
+            FakePatreonClient.exchange_gate.set()
+            first_response, second_response = await asyncio.gather(first, second)
+
+    assert first_response.status_code == second_response.status_code == 200
+    assert_neutral_repeat_page(second_response.text, first_response.text)
+    assert FakePatreonClient.exchange_calls == 1
+    assert one_log(logs, "Repeated Patreon callback")["reason"] == "exchange_in_flight"
+    assert not [entry for entry in logs if entry["log_level"] in ("error", "exception")]
+
+
+async def test_concurrent_duplicate_of_a_failing_exchange_shows_the_failure_page(
+    web_app: FastAPI,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    FakePatreonClient.exchange_error = PatreonApiError("boom")
+    FakePatreonClient.exchange_gate = asyncio.Event()
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+    params = {"code": "the-code", "state": oauth.encode_state(patreon_config)}
+
+    with capture_logs(processors=[merge_contextvars]) as logs:
+        async with build_web_client(web_app) as client:
+            first = asyncio.create_task(client.get("/patreon/callback", params=params))
+            while FakePatreonClient.exchange_calls == 0:
+                await asyncio.sleep(0)
+            second = asyncio.create_task(client.get("/patreon/callback", params=params))
+            while not [entry for entry in logs if entry["event"] == "Repeated Patreon callback"]:
+                await asyncio.sleep(0)
+            FakePatreonClient.exchange_gate.set()
+            first_response, second_response = await asyncio.gather(first, second)
+
+    assert first_response.status_code == second_response.status_code == 502
+    assert "patreon didn't respond in time" in second_response.text.lower()
+    assert "already used" not in second_response.text.lower()
+    assert FakePatreonClient.exchange_calls == 1
+    assert one_log(logs, "Repeated Patreon callback")["reason"] == "exchange_in_flight"
+    assert len([entry for entry in logs if entry["event"] == "Patreon token or identity exchange failed"]) == 1
+
+
+async def test_repeat_of_a_failed_exchange_is_retried_not_cached(
+    web_app: FastAPI,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+    params = {"code": "the-code", "state": oauth.encode_state(patreon_config)}
+
+    async with build_web_client(web_app) as client:
+        FakePatreonClient.exchange_error = PatreonApiError("boom")
+        failed = await client.get("/patreon/callback", params=params)
+        FakePatreonClient.exchange_error = None
+        retried = await client.get("/patreon/callback", params=params)
+
+    assert failed.status_code == 502
+    assert retried.status_code == 200
+    assert FakePatreonClient.exchange_calls == 2
+
+
+async def test_a_different_code_is_exchanged_on_its_own(
+    web_app: FastAPI,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    FakePatreonClient.exchange_error = None
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+    state = oauth.encode_state(patreon_config)
+
+    with capture_logs(processors=[merge_contextvars]) as logs:
+        async with build_web_client(web_app) as client:
+            await client.get("/patreon/callback", params={"code": "c1", "state": state})
+            await client.get("/patreon/callback", params={"code": "c2", "state": state})
+
+    assert FakePatreonClient.exchange_calls == 2
+    assert not [entry for entry in logs if entry["event"] == "Repeated Patreon callback"]
+
+
+async def test_repeat_with_an_invalid_state_still_fails(
+    web_app: FastAPI,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    FakePatreonClient.exchange_error = None
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+
+    async with build_web_client(web_app) as client:
+        await client.get("/patreon/callback", params={"code": "the-code", "state": oauth.encode_state(patreon_config)})
+        replay = await client.get("/patreon/callback", params={"code": "the-code", "state": "tampered-token"})
+
+    assert replay.status_code != 200
+    assert FakePatreonClient.exchange_calls == 1
+
+
+async def test_funnel_counts_started_once_across_a_repeat(
+    ptb_app: MagicMock,
+    patreon_config: PatreonConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    staging_session: MockDbSession,
+):
+    FakePatreonClient.exchange_error = None
+    monkeypatch.setattr(web_patreon, "PatreonClient", FakePatreonClient)
+    metrics_client = make_test_metrics_client()
+    metrics = MetricAssertions(metrics_client)
+    web_app = build_test_web_app(ptb_app=ptb_app, run_mode=RunModes.WEBHOOK, metrics_client=metrics_client)
+    params = {"code": "the-code", "state": oauth.encode_state(patreon_config)}
+
+    async with build_web_client(web_app) as client:
+        await client.get("/patreon/callback", params=params)
+        await client.get("/patreon/callback", params=params)
+
+    metrics.assert_emitted(name=MetricKey.FLOW_STARTED, value=1, dimensions={"Feature": str(Feature.PATREON_LINK)})

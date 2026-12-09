@@ -52,6 +52,7 @@ from mitup_bot.patreon.pending_links import stage_pending_link
 from mitup_bot.patreon_link import SUPPORT_GRACE_DAYS, HostsGroupTrigger, readmit_to_hosts_group
 from mitup_bot.supporter import SupporterLevel
 from mitup_bot.utils.messages import SupporterNotificationMessages
+from mitup_bot.web.code_exchanges import CODE_EXCHANGES
 from mitup_bot.web.dependencies import get_metrics_client, get_ptb_application
 from mitup_bot.web.utils import secret_header_matches
 
@@ -343,7 +344,8 @@ async def patreon_callback(
         )
         # Funnel entry: any genuine Patreon redirect (consent granted or denied) counts as a link
         # attempt; bare scanner hits do not.
-        if resolved.outcome is not CallbackOutcome.BARE:
+        is_repeat = resolved.code is not None and CODE_EXCHANGES.earlier_attempt(resolved.code) is not None
+        if resolved.outcome is not CallbackOutcome.BARE and not is_repeat:
             metrics_client.emit_feature(Feature.PATREON_LINK, name=MetricKey.FLOW_STARTED)
         return await render_resolved_callback(ptb_app, metrics_client, params, resolved)
 
@@ -385,10 +387,60 @@ async def exchange_and_stage(ptb_app: Application, metrics_client: MetricsClient
 
     This is where the flow deliberately stops short of granting anything. The identity is proven, but
     the browser holding it is not proof of a Telegram account, so the result is a pairing code shown
-    on the page and nothing else. Staging needs no Telegram fan-out, so it runs in a plain
-    transaction rather than the write lifecycle.
+    on the page and nothing else. A repeat of a code already exchanged, finished or still running,
+    never sees the pairing code: it gets a neutral page, since the callback URL alone proves nothing.
     """
     bot_username = ptb_app.bot.username
+    earlier_attempt = CODE_EXCHANGES.earlier_attempt(code)
+    if earlier_attempt is not None:
+        reason = "exchange_completed" if earlier_attempt.done() else "exchange_in_flight"
+        log.info("Repeated Patreon callback", stage="repeat", reason=reason)
+        if await earlier_attempt:
+            return render_result_page(
+                "This approval was already used",
+                "Continue with the Mitup link from the page that opened first, or start again from "
+                "Collaborate in the bot.",
+                bot_username,
+            )
+        return token_exchange_failed_page(bot_username)
+
+    attempt = CODE_EXCHANGES.begin(code)
+    pairing_code = None
+    try:
+        pairing_code = await stage_new_link(code)
+    finally:
+        CODE_EXCHANGES.finish(code, attempt, pairing_code is not None)
+    if pairing_code is None:
+        return token_exchange_failed_page(bot_username)
+    return pairing_page(bot_username, pairing_code)
+
+
+def token_exchange_failed_page(bot_username: str | None) -> HTMLResponse:
+    return failure_page(
+        "patreon_api_error",
+        "Patreon didn't respond in time",
+        "We couldn't reach Patreon to confirm your account just now. This is usually temporary and "
+        f"on Patreon's side, not yours. {RETRY_HINT} to try again in a few minutes.",
+        bot_username,
+        stage="token_exchange",
+        status_code=502,
+    )
+
+
+def pairing_page(bot_username: str | None, pairing_code: str) -> HTMLResponse:
+    return render_result_page(
+        "One more step",
+        "Your Patreon account checked out. To finish, open Mitup and confirm from your own Telegram "
+        "account. That last step is what tells us which Mitup account to connect, so nothing is "
+        "connected until you do it. The link below works once and expires shortly.",
+        bot_username,
+        actions=pairing_actions(bot_username, pairing_code),
+    )
+
+
+async def stage_new_link(code: str) -> str | None:
+    """Run the exchange and stage the pending link; None when Patreon could not be reached. Staging needs
+    no Telegram fan-out, so it runs in a plain transaction rather than the write lifecycle."""
     config = patreon.current_config()
     try:
         async with PatreonClient(config) as client:
@@ -398,15 +450,7 @@ async def exchange_and_stage(ptb_app: Application, metrics_client: MetricsClient
         log.exception(
             "Patreon token or identity exchange failed", stage="token_exchange", error_type=type(err).__name__
         )
-        return failure_page(
-            "patreon_api_error",
-            "Patreon didn't respond in time",
-            "We couldn't reach Patreon to confirm your account just now. This is usually temporary and "
-            f"on Patreon's side, not yours. {RETRY_HINT} to try again in a few minutes.",
-            bot_username,
-            stage="token_exchange",
-            status_code=502,
-        )
+        return None
 
     is_active_member = identity.is_active_member_of(config.campaign_id)
     # An active member maps to their entitled tier; a non-member maps to NONE. level_for_amount floors
@@ -441,14 +485,7 @@ async def exchange_and_stage(ptb_app: Application, metrics_client: MetricsClient
         supporter_level=level.value,
         expires_in_seconds=pairing.PAIRING_CODE_TTL_SECONDS,
     )
-    return render_result_page(
-        "One more step",
-        "Your Patreon account checked out. To finish, open Mitup and confirm from your own Telegram "
-        "account. That last step is what tells us which Mitup account to connect, so nothing is "
-        "connected until you do it. The link below works once and expires shortly.",
-        bot_username,
-        actions=pairing_actions(bot_username, pairing_code),
-    )
+    return pairing_code
 
 
 PATREON_SIGNATURE_HEADER = "X-Patreon-Signature"
