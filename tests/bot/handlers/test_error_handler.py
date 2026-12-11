@@ -493,8 +493,8 @@ async def test_a_bad_request_about_a_message_stays_a_fault_in_the_bot_chat(
 
 # --- Missing account handling on an unguarded surface ---
 
-# The classification an unguarded surface produces. Every surface outside the bot's own chat answers
-# an unregistered caller through `guards.user_registered` before any code that can raise, so one
+# The classification an unguarded surface produces. Every surface outside the bot's own chat serves
+# an unregistered caller itself before any code that can raise, so one
 # reaching the error handler from there is a path that shipped without its guard. The error type is
 # spelled out rather than derived from the class so a move between modules fails this assertion.
 UNGUARDED_SURFACE_OUTCOME = FaultOutcome(1, {"error_type": "mitup_bot.exceptions.UserNotFound"})

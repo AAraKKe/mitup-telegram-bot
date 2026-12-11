@@ -33,7 +33,7 @@ from telegram import Chat, Update
 from telegram import User as TgUser
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, ConversationHandler, ExtBot
 
-from mitup_bot import supporter
+from mitup_bot import bot_links, supporter
 from mitup_bot.callback_data import CallbackData, DateCallbackData
 from mitup_bot.config import LimitsConfig
 from mitup_bot.custom_context import BOT_CONFIG_KEY, MitupContext, MitupUserData
@@ -44,7 +44,7 @@ from mitup_bot.handlers.meeting.edit.enums import EditMeetingHandlerId
 from mitup_bot.handlers.meeting.edit.when import screens
 from mitup_bot.handlers.meeting.enums import ConversationInviteState, ConversationMeetingState, MeetingHandlerId
 from mitup_bot.handlers.registration_process.enums import RegistrationProcessHandlerId
-from mitup_bot.models import MeetingCounts, Meetup, User
+from mitup_bot.models import JoinedUsers, MeetingCounts, Meetup, User
 from mitup_bot.models.users import UserStatus
 from mitup_bot.utils import CommonMessages, MeetingCreationMessages, MeetingEditContentMessages
 from mitup_bot.utils import callbacks as cb
@@ -52,7 +52,14 @@ from mitup_bot.utils.messages import MessageBase
 from mitup_bot.utils.rich_message import datetime_link_content
 from mitup_bot.views import MitupView, RenderContext, factory
 from mitup_bot.views import meeting as meeting_views
-from tests.helpers import MockApi, UpdateRequest, create_bot_config, make_test_metrics_client
+from tests.helpers import (
+    MockApi,
+    UpdateRequest,
+    create_bot_config,
+    create_meetup,
+    create_user,
+    make_test_metrics_client,
+)
 from tests.helpers.constants import DEFAULT_CHAT_ID, DEFAULT_TG_USER_PARAMS
 from tests.helpers.fixtures import create_update
 from tests.helpers.logs import log_record
@@ -630,26 +637,37 @@ async def test_entering_a_conversation_ends_the_invite_flow(
     ],
     ids=["inline_message_without_a_chat", "group_chat"],
 )
-async def test_invite_from_outside_the_bot_chat_ends_the_open_editor(
+async def test_invite_from_outside_the_bot_chat_ends_the_open_editor_once_its_link_is_followed(
     routing_app: Application,
     mock_session: MockDbSession,
+    seed_meeting_counts: SeedMeetingCounts,
     user_with_settings: User,
     tg_chat: Chat,
     tg_user: TgUser,
     tapped_card: UpdateRequest,
 ):
-    """The tap comes from outside the private chat the editor lives in, and the name typed next
-    still goes to the invite instead of overwriting the title."""
+    """The tap only hands out the link, so the editor stays live until the link's `/start` arrives in
+    the private chat; from then on the name typed goes to the invite instead of overwriting the title."""
     meeting = invitable_meeting(mock_session, user_with_settings)
+    seed_member(mock_session, seed_meeting_counts, user_with_settings)
     title_before = meeting.title
     group_chat = Chat(id=-100, type=Chat.SUPERGROUP)
 
     await process(
         routing_app, UpdateRequest(callback_query=cb.EDIT_MEETING_TITLE.with_id(meeting.db_id)), tg_chat, tg_user
     )
-    await process(
+    tap = await process(
         routing_app, replace(tapped_card, callback_query=cb.INVITE.with_id(meeting.db_id)), group_chat, tg_user
     )
+    assert live_conversations() == {EditMeetingHandlerId.TITLE_CONVERSATION}
+
+    url = next(
+        cast(MockApi, context.api).call_args("answer_callback_query").kwargs["url"]
+        for context in RecordingContext.created
+        if context.telegram_update is tap
+    )
+    payload = url.removeprefix(bot_links.start_link(""))
+    await process(routing_app, UpdateRequest(command="start", command_args=payload), tg_chat, tg_user)
     assert live_conversations() == {MeetingHandlerId.INVITE_USERS_CONVERSATION}
 
     await process(routing_app, UpdateRequest(message_text="My friend"), tg_chat, tg_user)
@@ -699,7 +717,8 @@ async def test_main_menu_during_onboarding_leaves_onboarding_live(
     tg_user: TgUser,
 ):
     """An old menu button clears conversation context, which onboarding does not read, so the
-    timezone sent next still completes it."""
+    timezone sent next still completes it. Someone still setting up gets the way into setup in place
+    of the main menu."""
     user_with_settings.status = UserStatus.LEFT
     mock_session.add_object(user_with_settings, "tg_user_id")
     seed_meeting_counts(user_with_settings, MENU_COUNTS)
@@ -708,7 +727,7 @@ async def test_main_menu_during_onboarding_leaves_onboarding_live(
     menu = await process(routing_app, UpdateRequest(callback_query=cb.MAIN_MENU), tg_chat, tg_user)
 
     lang = user_with_settings.lang
-    assert views_sent_for(menu) == [factory.main_menu_view(RenderContext(lang=lang), counts=MENU_COUNTS)]
+    assert views_sent_for(menu) == [factory.setup_offer_view(lang)]
     assert live_conversations() == {RegistrationProcessHandlerId.TIMEZONE_CONVERSATION}
 
     with mock.patch("mitup_bot.timezone_api.get_timezone_by_address", return_value=NEW_TIMEZONE):
@@ -902,3 +921,84 @@ async def test_ending_a_conversation_is_logged_with_what_ended_it(
     assert ended.levelname == "INFO"
     assert ended.__dict__["conversations_ended"] == [EditMeetingHandlerId.TITLE_CONVERSATION.value]
     assert ended.__dict__["reason"] == reason
+
+
+def public_meeting_shared_in_a_group(mock_session: MockDbSession) -> Meetup:
+    """A meeting of somebody else's whose card sits in a group; being public lets any card of it act."""
+    owner = create_user(id=500, tg_user_id=1, first_name="Owner")
+    meeting = create_meetup(id=321, title="Picnic", owner=owner, public=True)
+    JoinedUsers(user=owner, meetup=meeting)
+    mock_session.add_object(meeting)
+    return meeting
+
+
+def answers_given_to(update: Update) -> list[mock._Call]:
+    return [
+        call
+        for context in RecordingContext.created
+        if context.telegram_update is update
+        for call in cast(MockApi, context.api).call_args_list("answer_callback_query")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("button", "tapped_card"),
+    [
+        (cb.JOIN, UpdateRequest(callback_query=cb.JOIN, from_bot_chat=False)),
+        (cb.ATTACH_TO_CHAT, UpdateRequest(callback_query=cb.ATTACH_TO_CHAT)),
+    ],
+    ids=["join_on_an_inline_card", "attach_in_a_group_chat"],
+)
+async def test_group_card_taps_work_while_an_invite_is_open(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    button: CallbackData,
+    tapped_card: UpdateRequest,
+):
+    """The invite conversation only takes what its own steps expect, so a card tap elsewhere reaches
+    its own handler and the invite carries on afterwards."""
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    shared = public_meeting_shared_in_a_group(mock_session)
+    group_chat = Chat(id=-100, type=Chat.SUPERGROUP)
+
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    tap = await process(
+        routing_app, replace(tapped_card, callback_query=button.with_id(shared.db_id)), group_chat, tg_user
+    )
+
+    private_only = CommonMessages.PRIVATE_CHAT_ONLY_ALERT.text(lang=user_with_settings.lang)
+    assert all(call.kwargs.get("text") != private_only for call in answers_given_to(tap))
+    if button is cb.JOIN:
+        assert shared.has_participant(user_with_settings.db_id)
+    else:
+        assert answers_given_to(tap), "the attach handler answers the tap it ran for"
+    assert live_conversations() == {MeetingHandlerId.INVITE_USERS_CONVERSATION}
+
+    await process(routing_app, UpdateRequest(message_text="My friend"), tg_chat, tg_user)
+
+    assert conversation_for(MeetingHandlerId.INVITE_USERS_CONVERSATION)._conversations == {
+        (tg_user.id,): ConversationInviteState.CONFIRMATION
+    }
+
+
+async def test_main_menu_in_bot_chat_ends_an_open_invite_cleanly(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    seed_meeting_counts: SeedMeetingCounts,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+):
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    seed_member(mock_session, seed_meeting_counts, user_with_settings)
+
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    menu = await process(routing_app, UpdateRequest(callback_query=cb.MAIN_MENU), tg_chat, tg_user)
+
+    assert views_sent_for(menu) == [
+        factory.main_menu_view(RenderContext(lang=user_with_settings.lang), counts=MENU_COUNTS)
+    ]
+    assert live_conversations() == set()

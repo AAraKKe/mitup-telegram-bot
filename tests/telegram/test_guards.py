@@ -10,7 +10,7 @@ from structlog.testing import capture_logs
 from telegram import Chat, Message, Update
 
 from mitup_bot import guards
-from mitup_bot.callback_data import CallbackData, MeetingListSource
+from mitup_bot.callback_data import MeetingListSource
 from mitup_bot.custom_context import BOT_CONFIG_KEY
 from mitup_bot.exceptions import (
     CallbackQueryNotSet,
@@ -40,7 +40,6 @@ from mitup_bot.guards import (
     render_context,
     shareable_meeting_id,
     user_language,
-    user_registered,
     valid_callback_data,
     valid_callback_query,
     valid_inline_query,
@@ -1129,40 +1128,6 @@ def test_valid_paginated_callback_data_page(wire: str, expected_page: int, expec
 def test_valid_date_callback_data_failed_states(match: re.Match | None):
     with pytest.raises(MalformedCallbackData):
         valid_callback_data(cb.NAVIGATE_START_CALENDAR.parse(match), MainMenuHandlerId.MAIN_MENU_CALLBACK)
-
-
-@pytest.mark.parametrize(
-    "update, user_id, expectation",
-    [
-        [UpdateRequest(callback_query=CallbackData(entity="m", action="show", id=1)), 123, nullcontext()],
-        [UpdateRequest(callback_query=CallbackData(entity="m", action="show", id=1)), 456, nullcontext()],
-        [UpdateRequest(callback_query=False), 456, pytest.raises(CallbackQueryNotSet)],
-    ],
-    ids=["user_registered", "user_not_registered", "no_callback"],
-    indirect=["update"],
-)
-async def test_context_manager_for_registered_user(
-    mock_session: MockDbSession,
-    update: Update,
-    user_id: int,
-    expectation: AbstractContextManager,
-    context: StubMitupContext,
-):
-    # The update is created with a user with tg_user_id=123
-    mock_session.add_user(create_user(1, tg_user_id=user_id))
-    is_registered = user_id == 123
-
-    with expectation:
-        user = await user_registered(update, mock_session, context, MeetingInviteMessages.OPEN_CHAT)
-        if is_registered:
-            assert user is not None
-            assert user.tg_user_id == user_id
-        else:
-            context.api.assert_answer_callback_query_called(
-                update,
-                MeetingInviteMessages.OPEN_CHAT.text(lang="en"),
-                show_alert=True,
-            )
 
 
 @pytest.mark.parametrize("update", [UpdateRequest(inline_query="")], indirect=True)

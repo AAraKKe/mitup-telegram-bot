@@ -21,12 +21,13 @@ from mitup_bot.patreon import pending_links
 from mitup_bot.utils.messages import PrivacyMessages
 from mitup_bot.views import MitupView
 
+from .lifecycle_queries import HAS_NO_ACTIVE_GUEST
 from .telemetry import error_type_name
 
 log = structlog.get_logger(__name__)
 
-# Repeated in the purge DELETE, so a LEFT user who came back or joined an active meeting after the
-# select keeps the row.
+# Repeated in the purge DELETE, so a LEFT user who came back, joined an active meeting or invited a
+# guest into one after the select keeps the row.
 PURGEABLE_LEFT_USER: ColumnElement[bool] = and_(
     User.status == UserStatus.LEFT,
     User.tg_user_id != -1,
@@ -37,6 +38,7 @@ PURGEABLE_LEFT_USER: ColumnElement[bool] = and_(
         .join(Meetup)
         .where(and_(JoinedUsers.user_id == User.id, Meetup.active == true()))
     ),
+    HAS_NO_ACTIVE_GUEST,
 )
 
 INACTIVE_USERS_SELECT_STATEMENT = select(User.id, User.tg_user_id).where(PURGEABLE_LEFT_USER)
@@ -45,12 +47,13 @@ INACTIVE_USERS_SELECT_STATEMENT = select(User.id, User.tg_user_id).where(PURGEAB
 Both ids, not just the primary key: the rows are hard-deleted and this select is the only moment a
 silently erased account's identity can still be recorded.
 
-A LEFT user is retained — not deleted — while they still own an active meeting or hold a join link
-to one: deleting them cascades their owned meetings and drops their participation, silently kicking
-them out of every meeting they merely stopped receiving messages for. They become purgeable only
+A LEFT user is retained, not deleted, while they still own an active meeting, hold a join link to
+one, or invited a guest into one: deleting them cascades their owned meetings, drops their
+participation, and leaves their guests with no inviter. They become purgeable only
 once no active meeting depends on them (their dateless meetings deactivate on the LEFT-owner schedule
 in `inactive_meetings`, which is how the system converges). A user held here by nothing but a join
-link is bounded by the grace period instead: `demote_stale_left_users` moves them to JOINED_ONLY.
+link or a guest is bounded by the grace period instead: `demote_stale_left_users` moves them to
+JOINED_ONLY.
 
 JOINED_ONLY users are intentionally excluded — they are cleaned up exclusively
 by `inactive_meetings` once they own no meeting and none they joined remains active. ONBOARDING
@@ -73,11 +76,17 @@ DEMOTABLE_LEFT_USERS_SELECT_STATEMENT: SelectOfScalar[User] = select(User).where
             select(1)
             .select_from(JoinedUsers)
             .join(Meetup)
-            .where(and_(JoinedUsers.user_id == User.id, Meetup.active == true()))
+            .where(
+                and_(
+                    or_(JoinedUsers.user_id == User.id, JoinedUsers.invited_by_id == User.id),
+                    Meetup.active == true(),
+                )
+            )
         ),
     )
 )
-"""Selects LEFT users past the grace period whose only tie to an active meeting is a join link.
+"""Selects LEFT users past the grace period whose only tie to an active meeting is a join link of their
+own or a guest they invited. Once JOINED_ONLY, the guest still keeps them out of that status's purge.
 
 Owning an active meeting keeps a user whole: those meetings deactivate on their own schedule in
 `inactive_meetings` first, and only then is the user considered here. Invitee placeholders are

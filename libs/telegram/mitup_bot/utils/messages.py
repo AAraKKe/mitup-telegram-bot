@@ -64,6 +64,8 @@ class MessageBase(StrEnum):
 class ButtonMessages(MessageBase):
     # Navigation buttons
     MAIN_MENU = "Main Menu"
+    # TRANSLATORS: Button that starts setting up the bot, under the message that ends an invite.
+    START_SETUP = "Start setup"
     GO_BACK = "≪"
     GO_FORWARD = "≫"
     # TRANSLATORS: Green key of a generic yes/no prompt; the red one beside it is Decline.
@@ -410,6 +412,8 @@ class RegistrationMessages(MessageBase):
         "<b>Important</b>: we do not store your location and this information is only used to "
         "configure your timezone."
     )
+    # TRANSLATORS: Asks someone who has not set the bot up yet to do it, just above the Start setup button.
+    SETUP_AFTER_INVITE = "Take a minute to set up the bot so everything works for you."
     # Registration completion: IS the main-menu message (passed as `message=` to main_menu_view),
     # so the Collaborate mention points at a button visible right below and no second welcome or
     # menu prompt follows. `${user_guide}` receives a linked "user guide" label (USER_GUIDE_LABEL).
@@ -636,16 +640,10 @@ class MeetingJoinMessages(MessageBase):
 
 
 class MeetingInviteMessages(MessageBase):
-    ON_EXIT = (
-        "<i>You were in the middle of inviting someone.</i>\n"
-        "Send the name of the person to continue, or ${button_cancel} to exit."
-    )
     PROMPT = "<b>Add to Guest List</b>\n\nPlease reply with the name of the person you want to add."
     CONFIRMATION = (
         "<b>Confirm Addition</b>\n\nAre you sure you want to add <b>${name}</b> to the meeting <b>${meeting_title}</b>?"
     )
-    OPEN_CHAT = "Start Private Chat\n\nTo add participants, you need to open a chat with me first."
-    GO_PRIVATE = "Continue in Private\n\nPlease switch to our private chat to send me the name."
     SUCCESS = "<b>List Updated</b>\n\nUser <b>${name}</b> has been added to the meeting <b>${meeting_title}</b>."
     # TRANSLATORS: Shown under a meeting's title once you add a guest to a meeting you have not joined.
     # TRANSLATORS: ${name} is the guest.
@@ -653,11 +651,9 @@ class MeetingInviteMessages(MessageBase):
     # TRANSLATORS: Shown under a meeting's title once you add a guest to a full meeting you have not joined.
     # TRANSLATORS: ${name} is the guest, who goes to the waiting list.
     RECORDED_ON_WAITING_LIST = "Invitation recorded. <b>${name}</b> is on the waiting list."
-    # The three rejections below are shown only as plain callback-query alerts (max 200 characters),
-    # like OPEN_CHAT and GO_PRIVATE above, so they must stay entity-free: Telegram renders no
-    # formatting in an alert, and an inline-formatting tag here reaches the caller as a fault instead
-    # of the alert. Their headings are plain lines for that reason. Every catalog has to keep them
-    # tag-free too, since the entities come from whichever translation is rendered.
+    # MEETING_FULL and INVITES_DISABLED are also shown as plain callback-query alerts (max 200
+    # characters), so they must stay entity-free: Telegram renders no formatting in an alert, and an
+    # inline-formatting tag reaches the caller as a fault instead. Every catalog keeps them tag-free too.
     MEETING_FULL = (
         "No Spots Left\n\nThe guest list is currently full. You cannot add anyone else unless a spot opens up."
     )
@@ -673,7 +669,11 @@ class MeetingInviteMessages(MessageBase):
     # screen that replaces their prompt says which flow it ended.
     FLOW_CONTEXT = "You were in the middle of inviting someone."
     CANCELED = "The invitation process has been canceled."
-    ADD_FAILED_RETRY = "Something unexpected happened while adding the invited user. Please try again."
+    # TRANSLATORS: Shown after opening an invite link that is no longer valid, above the main menu or Start setup.
+    LINK_NOT_VALID = (
+        "<b>Invite Link Not Valid</b>\n\n"
+        "This link has expired or was made for someone else. Tap Invite on the meeting card to get a new one."
+    )
 
 
 # --- Meeting lifecycle and attachment ---

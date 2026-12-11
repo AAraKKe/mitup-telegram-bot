@@ -1032,7 +1032,29 @@ async def test_answer_callback_query(telegram_api: TelegramApi, bot: AsyncMock):
 
     await telegram_api.answer_callback_query(update, text, show_alert=False)
 
-    bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id, text=text, show_alert=False)
+    bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id, text=text, show_alert=False, url=None)
+
+
+async def test_answer_callback_query_with_a_url_sends_no_text(telegram_api: TelegramApi, bot: AsyncMock):
+    update = MagicMock(spec=Update)
+    url = "https://t.me/mitupbot?start=invite_1_2_abc"
+
+    await telegram_api.answer_callback_query(update, url=url)
+
+    bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id, text=None, show_alert=False, url=url)
+
+
+async def test_a_failed_answer_never_logs_its_url(telegram_api: TelegramApi, bot: AsyncMock):
+    update = MagicMock(spec=Update)
+    bot.answer_callback_query.side_effect = BadRequest("Query is too old")
+
+    with capture_logs() as logs:
+        with pytest.raises(BadRequest):
+            await telegram_api.answer_callback_query(update, url="https://t.me/mitupbot?start=invite_1_2_secret")
+
+    failure = next(entry for entry in logs if entry["event"] == "Telegram call failed")
+    assert failure["payload"] == {"query_id": update.callback_query.id, "text_len": 0, "show_alert": False}
+    assert "secret" not in repr(logs)
 
 
 async def test_answer_callback_query_accepts_text_at_the_limit(telegram_api: TelegramApi, bot: AsyncMock):
@@ -1041,7 +1063,7 @@ async def test_answer_callback_query_accepts_text_at_the_limit(telegram_api: Tel
 
     await telegram_api.answer_callback_query(update, text, show_alert=False)
 
-    bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id, text=text, show_alert=False)
+    bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id, text=text, show_alert=False, url=None)
 
 
 async def test_answer_callback_query_rejects_text_over_telegram_limit(telegram_api: TelegramApi, bot: AsyncMock):

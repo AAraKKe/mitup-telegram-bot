@@ -46,6 +46,7 @@ from mitup_bot.handlers.registry import (
     process_update_error,
 )
 from mitup_bot.keyboards import ButtonConfig
+from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring import MetricsClient, MetricUnit
 from mitup_bot.monitoring.metric_keys import MetricKey
 from mitup_bot.translations import TranslationEngine
@@ -562,6 +563,24 @@ async def test_a_stale_conversation_button_is_replaced_by_the_main_menu(
     # only what clears the pressed button's spinner.
     context.api.assert_answer_callback_query_called(update, text="", show_alert=False)
     metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
+
+
+async def test_a_stale_conversation_button_leaves_someone_without_setup_on_the_way_into_it(
+    app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient
+):
+    """The main menu is for people who have set the bot up, so anyone else gets the Start setup offer."""
+    mock_session.add_object(
+        create_member(id=1, tg_user_id=DEFAULT_USER_ID, status=UserStatus.JOINED_ONLY), query_field="tg_user_id"
+    )
+    update = legacy_callback_update(STALE_CONVERSATION_BUTTON)
+    context = build_context(update, app, metrics=metrics_client)
+
+    await WRAPPED_FALLBACK(update, context)
+
+    lang = TranslationEngine.FALLBACK_LANG
+    context.api.assert_edit_message_called(
+        update, factory.setup_offer_view(lang, CommonMessages.STALE_BUTTONS_NOTICE.rich(lang=lang))
+    )
 
 
 async def test_the_answered_stale_tap_is_recorded_once_without_repeating_the_payload(

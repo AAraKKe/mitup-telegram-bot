@@ -25,6 +25,9 @@ INLINE_KIND = "inline"
 INLINE_MENU_KIND = "inlinemenu"
 # Reserved kind for links that name the place they were published: `src_<token>`.
 CAMPAIGN_KIND = "src"
+# Deep link the Invite button on a card outside the bot's chat answers with, which opens the invite
+# in the bot's chat: `invite_<signed token>`.
+INVITE_KIND = "invite"
 
 # The `/start` payloads of the "Built with Mitup" footer: on a card shared into a chat, and on a card
 # read inside the bot's own chat.
@@ -46,8 +49,8 @@ class AcquisitionSource(StrEnum):
     """A bare `/start`: the user typed the handle, tapped Start on the bot's profile, or found the
     bot in Telegram search. Also covers hand-typed arguments that are not a well-formed payload."""
     SHARED_CARD = "shared_card"
-    """The inline Join button on a meeting card shared to a group — the row was created by the join
-    callback, no `/start` involved."""
+    """A button on a meeting card shared to a group: the inline Join button, whose callback creates
+    the row with no `/start` involved, and the `invite_` link the Invite button hands out."""
     INLINE = "inline"
     """The deep links the inline-query surface attaches to its panels: create-your-own-meeting on its
     results, and the main menu on a refused share."""
@@ -78,6 +81,7 @@ CAMPAIGN_SOURCES = {
 LINK_KIND_SOURCES = {
     INLINE_KIND: AcquisitionSource.INLINE,
     INLINE_MENU_KIND: AcquisitionSource.INLINE,
+    INVITE_KIND: AcquisitionSource.SHARED_CARD,
     # The footer payloads that cards already posted in chats carry.
     "sharedcard": AcquisitionSource.FOOTER,
     "meetingcard": AcquisitionSource.BOT_CARD,

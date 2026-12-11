@@ -1,8 +1,6 @@
 from telegram import Message, Update
 from telegram.ext.filters import MessageFilter, UpdateFilter
 
-from mitup_bot.patreon.pairing import PAIRING_DEEP_LINK_PREFIX
-
 from .start_payload import parse_start_payload
 
 
@@ -37,13 +35,17 @@ class BoundedPositiveNumberFilter(UpdateFilter):
         return value is not None and value <= self.maximum
 
 
-class PatreonPairingStartFilter(MessageFilter):
-    """Match a `/start` carrying a Patreon pairing payload.
+class StartPayloadFilter(MessageFilter):
+    """Match a `/start` whose deep-link payload is of `kind`.
 
-    Routing this ahead of the onboarding conversation is a decision made during handler matching,
-    which runs synchronously and must not touch the database. It doesn't need to: the payload is in
-    the message text, so the whole decision is string work.
+    Routing on the payload is a decision made during handler matching, which runs synchronously and
+    must not touch the database. It doesn't need to: the payload is in the message text, so the
+    whole decision is string work.
     """
+
+    def __init__(self, kind: str):
+        super().__init__()
+        self.kind = kind
 
     def filter(self, message: Message) -> bool:
         if message.text is None:
@@ -53,7 +55,7 @@ class PatreonPairingStartFilter(MessageFilter):
         if not command.startswith("/start"):
             return False
         payload = parse_start_payload(args)
-        return payload is not None and payload.kind == PAIRING_DEEP_LINK_PREFIX
+        return payload is not None and payload.kind == self.kind
 
 
 class RichMessageFilter(MessageFilter):

@@ -229,13 +229,18 @@ def left_view(meeting: Meetup, lang: str) -> MitupView:
     return MitupView(body, []).with_back_button(ButtonMessages.MAIN_MENU, lang, cb.MAIN_MENU)
 
 
-def invitation_recorded_view(meeting: Meetup, lang: str, guest_name: str, *, waiting_list: bool) -> MitupView:
-    """The screen an inviter who neither owns nor joined the meeting gets once their guest is added: the
-    meeting's title, the list the guest landed on, and the Main menu button, with no card to act on."""
+def invitation_recorded_content(meeting: Meetup, lang: str, guest_name: str, *, waiting_list: bool) -> RichContent:
+    """The meeting's title and the list the guest landed on."""
     recorded = (
         MeetingInviteMessages.RECORDED_ON_WAITING_LIST if waiting_list else MeetingInviteMessages.RECORDED_ON_GUEST_LIST
     )
-    body = title_content(meeting).wrap(RichTag.H2).append(recorded.rich(lang=lang, name=guest_name))
+    return title_content(meeting).wrap(RichTag.H2).append(recorded.rich(lang=lang, name=guest_name))
+
+
+def invitation_recorded_view(meeting: Meetup, lang: str, guest_name: str, *, waiting_list: bool) -> MitupView:
+    """The screen an inviter who neither owns nor joined the meeting gets once their guest is added: the
+    meeting's title, the list the guest landed on, and the Main menu button, with no card to act on."""
+    body = invitation_recorded_content(meeting, lang, guest_name, waiting_list=waiting_list)
     return MitupView(body, []).with_back_button(ButtonMessages.MAIN_MENU, lang, cb.MAIN_MENU)
 
 

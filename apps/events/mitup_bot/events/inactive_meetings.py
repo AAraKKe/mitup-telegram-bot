@@ -19,7 +19,7 @@ from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring import MetricsClient
 from mitup_bot.supporter import SupporterLevel
 
-from .lifecycle_queries import owner_tier_window_elapsed, resolved_windows, sql_interval
+from .lifecycle_queries import HAS_NO_ACTIVE_GUEST, owner_tier_window_elapsed, resolved_windows, sql_interval
 from .telemetry import error_type_name, supporter_level_counts
 
 log = structlog.get_logger(__name__)
@@ -101,9 +101,10 @@ HAS_NO_ACTIVE_LINK: ColumnElement[bool] = ~exists(
 )
 
 JOINED_ONLY_WITHOUT_ACTIVE_LINKS_STATEMENT: SelectOfScalar[int] | SelectOfScalar[None] = select(User.id).where(
-    and_(User.status == UserStatus.JOINED_ONLY, OWNS_NO_MEETING, HAS_NO_ACTIVE_LINK)
+    and_(User.status == UserStatus.JOINED_ONLY, OWNS_NO_MEETING, HAS_NO_ACTIVE_LINK, HAS_NO_ACTIVE_GUEST)
 )
-"""Selects the ids of JOINED_ONLY users who own no meeting and have no remaining active-meeting links.
+"""Selects the ids of JOINED_ONLY users who own no meeting, have no remaining active-meeting links, and
+invited no guest into an active meeting.
 
 These users were only ever reachable through the inline-join flow and have no further meetings to
 attend, so retaining them wastes space and pollutes user-count metrics. Ids rather than a bare
@@ -116,9 +117,11 @@ ABANDONED_ONBOARDING_STATEMENT: SelectOfScalar[int] | SelectOfScalar[None] = sel
         col(User.created_time) + sql_interval(ONBOARDING_ANSWER_WINDOW) < func.now(),
         OWNS_NO_MEETING,
         HAS_NO_ACTIVE_LINK,
+        HAS_NO_ACTIVE_GUEST,
     )
 )
-"""Selects the ids of ONBOARDING users past the answer window with nothing else keeping them."""
+"""Selects the ids of ONBOARDING users past the answer window who own no meeting, have no active-meeting
+link, and invited no guest into an active meeting."""
 
 
 @dataclass(frozen=True, slots=True)

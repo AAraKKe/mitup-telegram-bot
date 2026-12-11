@@ -464,7 +464,8 @@ async def test_no_demotion_candidates_touches_no_meetings(
 
 async def test_demotion_select_filters_correctly(mock_session: MockDbSession, api: MockApi):
     """The four conditions that make a LEFT user demotable: the status, the elapsed grace period,
-    no active owned meeting, and at least one join link to an active meeting."""
+    no active owned meeting, and at least one join link of their own or of a guest they invited to an
+    active meeting."""
     client = make_test_metrics_client()
 
     await user_cleanup.run(api, client)
@@ -484,7 +485,8 @@ async def test_demotion_select_filters_correctly(mock_session: MockDbSession, ap
     )
     assert (
         "(EXISTS (SELECT 1 FROM joined_users JOIN meetups ON meetups.id = joined_users.meetup_id "
-        "WHERE joined_users.user_id = users.id AND meetups.active = true))" in compiled
+        "WHERE (joined_users.user_id = users.id OR joined_users.invited_by_id = users.id) "
+        "AND meetups.active = true))" in compiled
     )
 
 

@@ -129,8 +129,10 @@ class MockApi(TelegramApi):
         update: Update,
         text: str | FormattedText | None = DEFAULT_NONE,  # type: ignore
         show_alert: bool = DEFAULT_FALSE,  # type: ignore
+        *,
+        url: str | None = DEFAULT_NONE,  # type: ignore
     ):
-        return self.call_mock("answer_callback_query", update=update, text=text, show_alert=show_alert)
+        return self.call_mock("answer_callback_query", update=update, text=text, show_alert=show_alert, url=url)
 
     def answer_inline_query(
         self,

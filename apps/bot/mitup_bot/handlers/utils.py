@@ -33,6 +33,7 @@ class Screen(StrEnum):
     """A navigation-only screen, named as the `screen` facet of `Screen shown`."""
 
     MAIN_MENU = auto()
+    SETUP_OFFER = auto()
     HELP = auto()
     SETTINGS = auto()
     PRIVACY = auto()

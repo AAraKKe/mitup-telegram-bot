@@ -1,8 +1,7 @@
-"""SQL fragments that turn the `LifecyclePolicy` durations into per-owner conditions.
+"""SQL fragments the sweep and cleanup jobs share, so each condition is written once.
 
-The policy durations are plain `timedelta`s; the sweep and cleanup jobs need them as Postgres
-`INTERVAL` comparisons that pick the right value for each meeting's owner, and both build them here
-so the interval rendering exists once.
+The policy durations are plain `timedelta`s; the jobs need them as Postgres `INTERVAL` comparisons
+that pick the right value for each meeting's owner.
 """
 
 import datetime as dt
@@ -12,11 +11,19 @@ from typing import Any
 from sqlalchemy import ColumnElement
 from sqlalchemy.dialects.postgresql import INTERVAL
 from sqlalchemy.orm import Mapped
-from sqlmodel import and_, col, func, literal, or_
+from sqlmodel import and_, col, exists, func, literal, or_, select, true
 
 from mitup_bot.lifecycle import LifecyclePolicy
-from mitup_bot.models import User
+from mitup_bot.models import JoinedUsers, Meetup, User
 from mitup_bot.supporter import SupporterLevel
+
+# A guest's link names who invited them, and deleting the inviter would clear that name.
+HAS_NO_ACTIVE_GUEST: ColumnElement[bool] = ~exists(
+    select(1)
+    .select_from(JoinedUsers)
+    .join(Meetup)
+    .where(and_(JoinedUsers.invited_by_id == User.id, Meetup.active == true()))
+)
 
 
 def sql_interval(duration: dt.timedelta) -> ColumnElement[dt.timedelta]:

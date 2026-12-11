@@ -20,6 +20,9 @@ msgstr ""
 msgid "ButtonMessages.MAIN_MENU"
 msgstr "Menú Principal"
 
+msgid "ButtonMessages.START_SETUP"
+msgstr "Empezar a configurar"
+
 msgid "ButtonMessages.GO_BACK"
 msgstr "≪"
 
@@ -379,6 +382,9 @@ msgstr "Las quedadas gratuitas admiten hasta ${cap} participantes. Envía un nú
 msgid "RegistrationMessages.TIMEZONE_PROMPT"
 msgstr "¡Te damos la bienvenida a Mitup Bot, ${first_name}!\n\nVamos a comenzar configurando tu zona horaria. Envíame el nombre de tu ciudad o, para un mejor resultado, tu ubicación tocando en 📎 y seleccionando Ubicación.\n\n<b>Importante</b>: no guardamos tu ubicación y solo se utiliza para encontrar la zona horaria."
 
+msgid "RegistrationMessages.SETUP_AFTER_INVITE"
+msgstr "Dedica un minuto a configurar el bot para que todo funcione a tu medida."
+
 msgid "RegistrationMessages.REGISTRATION_COMPLETE"
 msgstr "<b>¡Todo listo, te damos la bienvenida a Mitup!</b> Tu zona horaria es ${timezone} y el bot está preparado para ti.\n\nTodo lo que necesitas para crear quedadas y unirte a otras está en el menú de abajo, y la ${user_guide} explica cómo funciona todo.\n\nSi Mitup te es de ayuda para reunirte con tu gente, puedes apoyarlo cuando quieras desde Colabora."
 
@@ -565,20 +571,11 @@ msgstr "Hay un hueco libre en la quedada <b>${meeting_title}</b>. ¡Te has unido
 msgid "MeetingJoinMessages.JOIN_LOCKED"
 msgstr "Esta quedada ya ha comenzado y su lista de asistentes está bloqueada."
 
-msgid "MeetingInviteMessages.ON_EXIT"
-msgstr "<i>Estabas invitando a alguien.</i>\nEnvíame el nombre de la persona para continuar, o toca ${button_cancel} para salir."
-
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Añadir a la lista de invitados</b>\n\nPor favor, responde con el nombre de la persona que quieres añadir."
 
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Confirmar invitación</b>\n\n¿Seguro que quieres añadir a <b>${name}</b> a la quedada <b>${meeting_title}</b>?"
-
-msgid "MeetingInviteMessages.OPEN_CHAT"
-msgstr "Abrir chat privado\n\nPara añadir participantes, necesitas abrir un chat conmigo primero."
-
-msgid "MeetingInviteMessages.GO_PRIVATE"
-msgstr "Continuar en privado\n\nPor favor, cambia a nuestro chat privado para enviarme el nombre."
 
 msgid "MeetingInviteMessages.SUCCESS"
 msgstr "<b>Lista actualizada</b>\n\nSe ha añadido a <b>${name}</b> a la quedada <b>${meeting_title}</b>."
@@ -604,8 +601,8 @@ msgstr "Estabas invitando a alguien."
 msgid "MeetingInviteMessages.CANCELED"
 msgstr "El proceso de invitación ha sido cancelado."
 
-msgid "MeetingInviteMessages.ADD_FAILED_RETRY"
-msgstr "Algo inesperado ha pasado al añadir a la persona invitada. Por favor, inténtalo de nuevo."
+msgid "MeetingInviteMessages.LINK_NOT_VALID"
+msgstr "<b>Enlace de invitación no válido</b>\n\nEste enlace ha caducado o se creó para otra persona. Toca Invitar en la tarjeta de la quedada para conseguir uno nuevo."
 
 msgid "MeetingLifecycleMessages.PAST_DESCRIPTION"
 msgstr "Esta quedada ya no está activa. Reactívala para compartirla de nuevo o elimínala permanentemente."

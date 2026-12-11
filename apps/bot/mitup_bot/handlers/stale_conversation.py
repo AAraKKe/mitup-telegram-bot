@@ -3,10 +3,11 @@ from telegram import Update
 
 from mitup_bot import guards
 from mitup_bot.mitup_types import TMitupContext
+from mitup_bot.models.users import UserStatus
 from mitup_bot.utils.messages import CommonMessages
 from mitup_bot.views import RenderContext, factory
 
-from .error_handler import stored_lang, unregistered_caller_lang
+from .error_handler import stored_caller, unregistered_caller_lang
 
 log = structlog.get_logger(__name__)
 
@@ -14,7 +15,8 @@ STALE_CONVERSATION_EVENT = "Answered a stale conversation button"
 
 
 async def answer_stale_conversation_button(context: TMitupContext, update: Update):
-    """Take over a prompt whose conversation is gone, leaving the caller on the main menu.
+    """Take over a prompt whose conversation is gone, leaving the caller on the main menu, or on the way
+    into setup when they have not set the bot up.
 
     The tapped button still delivers its query, but only a live conversation state can act on it,
     so the prompt it sits on is replaced by the main menu with a note saying why: that is what
@@ -26,9 +28,11 @@ async def answer_stale_conversation_button(context: TMitupContext, update: Updat
     keep it off.
     """
     try:
-        lang = await stored_lang(update) or unregistered_caller_lang(update)
-        view = factory.main_menu_view(
+        caller = await stored_caller(update)
+        lang = caller.lang if caller is not None else unregistered_caller_lang(update)
+        view = factory.landing_view(
             RenderContext(lang=lang, is_admin=guards.is_admin(update, context)),
+            onboarded=caller is None or caller.status is UserStatus.MEMBER,
             message=CommonMessages.STALE_BUTTONS_NOTICE.rich(lang=lang),
         )
         await context.api.answer_callback_query(update=update, text="", show_alert=False)

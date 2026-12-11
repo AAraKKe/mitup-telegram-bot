@@ -13,6 +13,7 @@ REGISTRATION_HANDLERS_GROUP = -1
 class RegistrationProcessHandlerId(HandlerId):
     # Edit registration timezone
     TIMEZONE_COMMAND = auto()
+    START_SETUP_CALLBACK = auto()
     TIMEZONE_MESSAGE_WITH_TEXT = auto()
     TIMEZONE_MESSAGE_WITH_LOCATION = auto()
     TIMEZONE_INVALID_INPUT = auto()

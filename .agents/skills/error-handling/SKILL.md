@@ -190,7 +190,7 @@ A callback query has its screen replaced by `CommonMessages.ACCOUNT_NOT_FOUND` w
 
 #### Anywhere else — a genuine fault
 
-Every other surface answers an unregistered caller through its own `guards.user_registered`, with the per-surface alert its call site chose, **before** any code that can raise `UserNotFound` runs. One reaching the error handler from a card tapped in a group, a card shared through inline mode, an inline query or a group message therefore means that path shipped unguarded. It falls through to the fault classification: `FAULT=1` carrying `error_type`, written to the single `log.error` site every fault shares. The `/start` notice would be wrong there regardless — the caller is not in the bot's chat, so the command they were told to send would land in the group.
+Every other surface serves an unregistered caller itself (joining registers them, attach-to-chat and the Invite tap serve them without an account) **before** any code that can raise `UserNotFound` runs. One reaching the error handler from a card tapped in a group, a card shared through inline mode, an inline query or a group message therefore means that path shipped unguarded. It falls through to the fault classification: `FAULT=1` carrying `error_type`, written to the single `log.error` site every fault shares. The `/start` notice would be wrong there regardless: the caller is not in the bot's chat, so the command they were told to send would land in the group.
 
 The caller is answered like any other fault outside the bot chat, by `answer_outside_bot_chat()`. The stored language went with the row, so the alert renders in the locale `unregistered_caller_lang()` maps the client's `language_code` onto, the same normalization registration uses.
 

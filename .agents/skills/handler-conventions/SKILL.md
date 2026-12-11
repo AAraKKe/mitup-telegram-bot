@@ -77,6 +77,8 @@ Every conversation except onboarding shares the default handler group and PTB gi
 
 Onboarding binds in `REGISTRATION_HANDLERS_GROUP`, ahead of the default group, and claims its updates. Entering it ends the person's other conversations, and `end_conversations` walks the default group only, so clearing context leaves onboarding live; only onboarding's own handlers end it. A conversation opened while onboarding is live does not end it: onboarding keeps claiming the person's messages, and its next update that stays live ends that conversation.
 
+Onboarding's `/start` entry steps aside for an invite link: it clears conversation context and returns `ConversationHandler.END` unclaimed, so the invite conversation takes the update and offers setup through a Start setup button, another onboarding entry point, when it ends.
+
 To end conversations from anywhere else, call `context.end_conversations()`. Its `keep` argument is for the registry. It does not cancel PTB timeout jobs, so a conversation that sets `conversation_timeout` has to handle that.
 
 <critical_rules>

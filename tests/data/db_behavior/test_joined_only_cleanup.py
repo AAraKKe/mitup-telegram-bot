@@ -284,3 +284,38 @@ async def test_purge_returns_the_ids_it_took(db_session: AsyncSession):
     taken = await inactive_meetings.delete_users_still_in_status(db_session, [user_id], UserStatus.ONBOARDING)
 
     assert taken == [user_id]
+
+
+@pytest.mark.parametrize(
+    ("status", "statement", "active"),
+    [
+        (UserStatus.JOINED_ONLY, JOINED_ONLY_STATEMENT, True),
+        (UserStatus.JOINED_ONLY, JOINED_ONLY_STATEMENT, False),
+        (UserStatus.ONBOARDING, ONBOARDING_STATEMENT, True),
+        (UserStatus.ONBOARDING, ONBOARDING_STATEMENT, False),
+    ],
+    ids=["joined_only_active", "joined_only_inactive", "onboarding_active", "onboarding_inactive"],
+)
+async def test_inviter_is_kept_only_while_their_guest_is_in_an_active_meeting(
+    db_session: AsyncSession,
+    status: UserStatus,
+    statement: SelectOfScalar[int] | SelectOfScalar[None],
+    active: bool,
+):
+    """The guest's link names its inviter and would lose the name with the inviter's row."""
+    owner = User(first_name="Host", tg_user_id=998_590, status=UserStatus.MEMBER, settings=Settings())
+    inviter = unfinished_user(998_591, status, PAST_THE_ANSWER_WINDOW)
+    guest = User(first_name="Guest", tg_user_id=-1, status=UserStatus.JOINED_ONLY)
+    db_session.add_all([owner, inviter, guest])
+    await db_session.flush()
+    meeting = meeting_owned_by(owner, active=active)
+    db_session.add(meeting)
+    await db_session.flush()
+    db_session.add(JoinedUsers(user=guest, meetup=meeting, invited_by=inviter))
+    await db_session.flush()
+    inviter_id = inviter.db_id
+
+    nominated = list((await db_session.exec(statement)).all())
+    taken = await inactive_meetings.delete_users_still_in_status(db_session, nominated, status)
+
+    assert (inviter_id in taken) is not active

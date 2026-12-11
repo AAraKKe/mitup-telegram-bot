@@ -1226,8 +1226,9 @@ CONTEXTS = [
     #     register a default JOINED_ONLY user instead — an unregistered user pressing the button
     #     is a valid case, covered in tests/handlers/meeting/test_join_leave_meeting.py. They DO
     #     declare USER_PENDING_DELETION below: the rejection escapes their UserNotFound catch.
-    #   - MeetingHandlerId.INVITE_USERS_CALLBACK: uses guards.user_registered, which answers the
-    #     callback query with an alert instead of raising when the user is unregistered.
+    #   - MeetingHandlerId.INVITE_USERS_START_LINK: the invite comes before setup, so an unknown
+    #     user gets the row onboarding would create. It DOES declare USER_PENDING_DELETION below.
+    #     Covered end-to-end in test_start_routing.py.
     #   - InlineQueryId.SHARE_MEETING: a public meeting card carries a Share button for every reader
     #     of the chat, so the sharer resolves optionally and an unregistered one is a valid case that
     #     reaches guards.meeting with no user. A user marked for deletion is collapsed to the same
@@ -1586,10 +1587,16 @@ CONTEXTS = [
         id="invite_users_confirm",
     ),
     Context(
-        handler_id=MeetingHandlerId.INVITE_USERS_FALLBACK,
-        update_request=UpdateRequest(callback_query=True),
+        handler_id=MeetingHandlerId.INVITE_USERS_CALLBACK,
+        update_request=UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID_NOT_OWNED)),
         error_modes={ErrorMode.USER_NOT_FOUND},
-        id="invite_users_fallback",
+        id="invite_users_in_the_bot_chat",
+    ),
+    Context(
+        handler_id=MeetingHandlerId.INVITE_USERS_START_LINK,
+        update_request=UpdateRequest(command="start", command_args=f"invite_1_1_{'A' * 22}"),
+        error_modes={ErrorMode.USER_PENDING_DELETION},
+        id="invite_users_start_link",
     ),
     # --- Edit meeting handlers ---
     Context(
@@ -2164,8 +2171,8 @@ async def test_callback_answers_a_caller_with_no_account(
     surface where a missing account is an expected business state: an account that no longer exists
     is the normal end of the deletion and cleanup runs, so the interaction must stay in the `Fault`
     denominator at value 0 rather than page as a code fault. A context on any other surface would
-    fail this assertion, which is the intended signal — there it is a fault, because that surface's
-    own `guards.user_registered` was supposed to answer the caller first.
+    fail this assertion, which is the intended signal: there it is a fault, because that surface was
+    supposed to serve the caller without an account first.
 
     The stored language went with the row, so the notice renders in the client's language, which
     these updates leave unset.

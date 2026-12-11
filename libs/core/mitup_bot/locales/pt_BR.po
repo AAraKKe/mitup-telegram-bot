@@ -20,6 +20,9 @@ msgstr ""
 msgid "ButtonMessages.MAIN_MENU"
 msgstr "Menu principal"
 
+msgid "ButtonMessages.START_SETUP"
+msgstr "Começar configuração"
+
 msgid "ButtonMessages.GO_BACK"
 msgstr "≪"
 
@@ -379,6 +382,9 @@ msgstr "Eventos gratuitos podem ter até ${cap} participantes. Envie um número 
 msgid "RegistrationMessages.TIMEZONE_PROMPT"
 msgstr "Boas-vindas ao Mitup Bot, ${first_name}!\n\nVamos começar definindo seu fuso horário. Envie o nome da sua cidade ou, para um resultado mais preciso, sua localização tocando em 📎 e selecionando Localização.\n\n<b>Importante</b>: não armazenamos sua localização e essa informação é usada apenas para configurar seu fuso horário."
 
+msgid "RegistrationMessages.SETUP_AFTER_INVITE"
+msgstr "Reserve um minutinho para configurar o bot e deixar tudo certo para você."
+
 msgid "RegistrationMessages.REGISTRATION_COMPLETE"
 msgstr "<b>Tudo pronto, boas-vindas ao Mitup!</b> Seu fuso horário é ${timezone} e o bot está pronto para você.\n\nTudo o que você precisa para criar eventos e participar de outros está no menu abaixo, e o ${user_guide} explica como tudo funciona.\n\nSe o Mitup ajudar você a reunir pessoas, você pode apoiá-lo quando quiser pelo Colabore."
 
@@ -565,20 +571,11 @@ msgstr "Abriu uma vaga no evento <b>${meeting_title}</b>. Você saiu da lista de
 msgid "MeetingJoinMessages.JOIN_LOCKED"
 msgstr "Este evento já começou e a lista de participantes está bloqueada."
 
-msgid "MeetingInviteMessages.ON_EXIT"
-msgstr "<i>Você estava convidando alguém.</i>\nEnvie o nome da pessoa para continuar, ou toque em ${button_cancel} para sair."
-
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Adicionar à lista de convidados</b>\n\nPor favor, responda com o nome da pessoa que você quer adicionar."
 
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Confirmar adição</b>\n\nTem certeza de que deseja adicionar <b>${name}</b> ao evento <b>${meeting_title}</b>?"
-
-msgid "MeetingInviteMessages.OPEN_CHAT"
-msgstr "Abrir chat privado\n\nPara adicionar participantes, você precisa abrir um chat comigo primeiro."
-
-msgid "MeetingInviteMessages.GO_PRIVATE"
-msgstr "Continuar no privado\n\nPor favor, mude para nosso chat privado para me enviar o nome."
 
 msgid "MeetingInviteMessages.SUCCESS"
 msgstr "<b>Lista atualizada</b>\n\nAdicionamos <b>${name}</b> ao evento <b>${meeting_title}</b>."
@@ -604,8 +601,8 @@ msgstr "Você estava no meio do processo de convidar alguém."
 msgid "MeetingInviteMessages.CANCELED"
 msgstr "O processo de convite foi cancelado."
 
-msgid "MeetingInviteMessages.ADD_FAILED_RETRY"
-msgstr "Algo inesperado aconteceu ao adicionar a pessoa convidada. Por favor, tente novamente."
+msgid "MeetingInviteMessages.LINK_NOT_VALID"
+msgstr "<b>Link de convite inválido</b>\n\nEste link expirou ou foi criado para outra pessoa. Toque em Convidar na mensagem do evento para gerar um novo."
 
 msgid "MeetingLifecycleMessages.PAST_DESCRIPTION"
 msgstr "Este evento não está mais ativo. Reative-o para compartilhá-lo novamente ou exclua-o permanentemente."

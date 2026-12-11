@@ -21,6 +21,7 @@ from mitup_bot.utils import (
     MeetingCreationMessages,
     MeetingLifecycleMessages,
     PrivacyMessages,
+    RegistrationMessages,
     SettingsMessages,
 )
 from mitup_bot.utils import callbacks as cb
@@ -339,6 +340,25 @@ def request_information_with_cancel_view(
             ],
         ],
     )
+
+
+def setup_offer_view(lang: str, outcome: RichContent | None = None) -> MitupView:
+    """The way into setup for someone who has not set the bot up, under what just happened if anything."""
+    lead = RegistrationMessages.SETUP_AFTER_INVITE.rich(lang=lang)
+    start_setup = [[ButtonConfig(text=ButtonMessages.START_SETUP.text(lang=lang), callback_data=cb.START_SETUP)]]
+    if outcome is None:
+        return MitupView(lead, start_setup)
+    return MitupView(outcome, start_setup).with_footnote(lead)
+
+
+def landing_view(
+    ctx: RenderContext, *, onboarded: bool, message: RichContent | None = None, counts: MeetingCounts | None = None
+) -> MitupView:
+    """Where a screen that leaves a flow puts someone: the main menu once they have set the bot up, the
+    way into setup before."""
+    if onboarded:
+        return main_menu_view(ctx, message=message, counts=counts)
+    return setup_offer_view(ctx.lang, message)
 
 
 def change_settings_element_view(

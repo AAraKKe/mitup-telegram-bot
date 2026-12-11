@@ -1,16 +1,24 @@
+import datetime as dt
 import logging
 from collections.abc import Callable
 from functools import partial
 
 import pytest
+from pydantic import SecretStr
+from telegram import Update
 
-from mitup_bot import views
+from mitup_bot import bot_links, views
+from mitup_bot.acquisition import INVITE_KIND
 from mitup_bot.api_wrapper import CALLBACK_QUERY_TEXT_LIMIT
 from mitup_bot.custom_context import ContextId
 from mitup_bot.handlers.meeting.enums import ConversationInviteState, MeetingHandlerId
+from mitup_bot.handlers.meeting.invite_users import INVITE_LINK_EVENT
+from mitup_bot.handlers.start_payload import parse_start_payload
+from mitup_bot.invite_link import verify_invite_token
 from mitup_bot.models import MeetingCounts, Meetup, User
 from mitup_bot.models.joined_users import JOINED_USERS_UNIQUE_CONSTRAINT
-from mitup_bot.monitoring import Feature, MetricsClient, MetricUnit
+from mitup_bot.models.users import UserStatus
+from mitup_bot.monitoring import Feature
 from mitup_bot.monitoring.metric_keys import MetricKey
 from mitup_bot.utils import MeetingDisplayMessages, MeetingInviteMessages, MeetingJoinMessages
 from mitup_bot.utils import callbacks as cb
@@ -18,7 +26,7 @@ from mitup_bot.views import MitupView, RenderContext
 from mitup_bot.views import factory as views_factory
 from mitup_bot.views import meeting as meeting_views
 from tests.helpers import (
-    AnyFloat,
+    MockApi,
     MockDbSession,
     UpdateRequest,
     assert_locked_meetup_select,
@@ -32,8 +40,11 @@ from tests.helpers.conversation import ConversationStep, ConversationTester
 from tests.helpers.handler_context import HandlerContext
 from tests.helpers.logs import log_record
 from tests.helpers.monitoring import MetricAssertions
+from tests.helpers.types import ClaimSharedCard
 
 MEETING_ID = 999
+# The token `create_bot_config` stashes, from which the link signing key is derived.
+TEST_BOT_TOKEN = SecretStr("test-token")
 
 
 @pytest.fixture
@@ -70,63 +81,26 @@ def setup_inviter(mock_session: MockDbSession, user: User, meeting: Meetup, owne
 
 
 @pytest.mark.parametrize(
-    "update, external_chat",
-    [
-        [UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=True), False],
-        [UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=False), True],
-    ],
-    indirect=["update"],
-    ids=["bot_chat", "external_chat"],
+    "update", [UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=True)], indirect=True
 )
-async def test_invite_users_by_registered_user(
+async def test_invite_in_the_bot_chat_starts_the_conversation_directly(
     handler_context: HandlerContext,
-    external_chat: bool,
     user_with_settings: User,
     mock_session: MockDbSession,
     meeting: Meetup,
 ):
     setup_db(mock_session, user_with_settings, meeting)
 
-    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
+    context, state = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
 
     expected_view = views.factory.request_information_with_cancel_view(
         RenderContext(lang=user_with_settings.lang),
         message=MeetingInviteMessages.PROMPT.rich(lang=user_with_settings.lang),
         callback_data=cb.CANCEL_INVITE_USER.with_id(MEETING_ID),
     )
-
-    if external_chat:
-        context.api.assert_answer_callback_query_called(
-            handler_context.update,
-            text=MeetingInviteMessages.GO_PRIVATE.text(lang=user_with_settings.lang),
-            show_alert=True,
-        )
+    assert state is ConversationInviteState.NAME
     context.api.assert_send_message_to_user_called(user_with_settings, expected_view)
-
-
-@pytest.mark.parametrize(
-    "update",
-    [
-        UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID)),
-    ],
-    indirect=True,
-)
-async def test_invite_users_by_unregistered_user(
-    handler_context: HandlerContext,
-    mock_session: MockDbSession,
-    user_with_settings: User,
-    meeting: Meetup,
-):
-    user = create_user(id=100, tg_user_id=456)
-    setup_db(mock_session, user, meeting)
-
-    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
-
-    context.api.assert_answer_callback_query_called(
-        update=handler_context.update,
-        text=MeetingInviteMessages.OPEN_CHAT.text(lang=user_with_settings.lang),
-        show_alert=True,
-    )
+    context.api.assert_method_just_called("answer_callback_query", times=0)
 
 
 async def test_invite_with_id_of_meeting_does_not_exist(
@@ -429,15 +403,18 @@ async def test_concurrent_duplicate_invitation_is_idempotent_noop(
     confirm_context = result.last_context
 
     # The inviter is told the user is already joined, and the conversation ends.
-    confirm_context.api.assert_answer_callback_query_called(
-        update=confirm_context.get_update(),
-        text=MeetingJoinMessages.JOIN_ALREADY_JOINED.text(lang=user_with_settings.lang),
-        show_alert=True,
+    lang = user_with_settings.lang
+    confirm_context.api.assert_edit_message_called(
+        confirm_context.get_update(),
+        views_factory.main_menu_view(
+            RenderContext(lang=lang),
+            message=MeetingJoinMessages.JOIN_ALREADY_JOINED.rich(lang=lang),
+            counts=MeetingCounts(0, 0, 0),
+        ),
     )
     assert result.last_state is None
 
-    # The clash is a handled no-op: no success message is edited in, and the conversation data is cleared.
-    confirm_context.api.assert_method_just_called("edit_message", times=0)
+    # The clash is a handled no-op, and the conversation data is cleared.
     assert confirm_context.user_data is not None
     assert len(confirm_context.user_data.registry) == 0
 
@@ -561,22 +538,6 @@ def deacivate_meeting(meeting: Meetup):
         [
             [
                 ConversationStep.callback(cb.INVITE.with_id(MEETING_ID), expected_state=ConversationInviteState.NAME),
-                ConversationStep.message("Bruce Wayne"),
-            ],
-            [fill_meeting, None],
-            MeetingInviteMessages.MEETING_FULL,
-        ],
-        [
-            [
-                ConversationStep.callback(cb.INVITE.with_id(MEETING_ID), expected_state=ConversationInviteState.NAME),
-                ConversationStep.message("Bruce Wayne"),
-            ],
-            [disable_invitations, None],
-            MeetingInviteMessages.INVITES_DISABLED,
-        ],
-        [
-            [
-                ConversationStep.callback(cb.INVITE.with_id(MEETING_ID), expected_state=ConversationInviteState.NAME),
                 ConversationStep.message("Bruce Wayne", expected_state=ConversationInviteState.CONFIRMATION),
                 ConversationStep.callback(cb.CONFIRM_INVITE_USER.with_id(MEETING_ID)),
             ],
@@ -594,8 +555,6 @@ def deacivate_meeting(meeting: Meetup):
         ],
     ],
     ids=[
-        "full_on_name_entry",
-        "disabled_on_name_entry",
         "full_on_confirmation",
         "disabled_on_confirmation",
     ],
@@ -623,16 +582,12 @@ async def test_meeting_does_not_accept_invitations_after_conversation_started(
 
     # In all these cases the user should have been sent to the main menu with the expected message
     final_context = result.last_context
+    lang = user_with_settings.lang
     expected_view = views.factory.main_menu_view(
-        RenderContext(lang=user_with_settings.lang), counts=MeetingCounts(0, 0, 0)
+        RenderContext(lang=lang), message=expected_message.rich(lang=lang), counts=MeetingCounts(0, 0, 0)
     )
 
-    final_context.api.assert_answer_callback_query_called(
-        update=final_context.get_update(),
-        text=expected_message.text(lang=user_with_settings.lang),
-        show_alert=True,
-    )
-
+    final_context.api.assert_method_just_called("answer_callback_query", times=0)
     final_context.api.assert_edit_message_called(
         update=final_context.get_update(),
         view=expected_view,
@@ -735,8 +690,10 @@ async def test_invite_on_finished_meeting_replaces_the_card(
     "update",
     [
         UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=False),
+        UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=True),
     ],
     indirect=True,
+    ids=["shared_card", "bot_chat"],
 )
 @pytest.mark.parametrize(
     "meeting_modifier, expected_message",
@@ -760,13 +717,15 @@ async def test_meeting_not_allowing_invitations_on_callback_query(
     setup_db(mock_session, user_with_settings, meeting)
     meeting_modifier(meeting)
 
-    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
+    context, state = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
 
+    assert state is None
     context.api.assert_answer_callback_query_called(
         update=handler_context.update,
         text=expected_message.text(lang=user_with_settings.lang),
         show_alert=True,
     )
+    context.api.assert_method_just_called("send_message_to_user", times=0)
 
 
 @pytest.mark.parametrize(
@@ -774,14 +733,11 @@ async def test_meeting_not_allowing_invitations_on_callback_query(
     [
         MeetingInviteMessages.INVITES_DISABLED,
         MeetingInviteMessages.MEETING_FULL,
-        MeetingInviteMessages.MEETING_NOT_FOUND,
-        MeetingInviteMessages.OPEN_CHAT,
-        MeetingInviteMessages.GO_PRIVATE,
     ],
-    ids=["invitations_disabled", "meeting_full", "meeting_not_found", "open_chat", "go_private"],
+    ids=["invitations_disabled", "meeting_full"],
 )
 def test_invite_alert_copy_renders_as_plain_text(lang: str, message: MeetingInviteMessages):
-    """These five invite messages are only ever shown as callback-query alerts.
+    """These two invite messages are also shown as callback-query alerts.
 
     Telegram renders an alert as plain text and caps it at 200 characters, and the api wrapper
     refuses to send one carrying entities, so a formatting tag here reaches the caller as a fault
@@ -900,40 +856,194 @@ async def test_abort_invitation_when_meeting_no_longer_allows_invitations(
     context.api.assert_edit_message_called(handler_context.update, expected_view)
 
 
+def assert_answered_with_invite_link(api: MockApi, update: Update, tapper_tg_id: int):
+    """The tap opened the bot's chat on a `/start` that opens this meeting for this tapper alone."""
+    answered = api.call_args("answer_callback_query").kwargs
+    assert answered.keys() == {"update", "url"}
+    assert answered["update"] is update
+    start_prefix = bot_links.start_link("")
+    assert answered["url"].startswith(start_prefix)
+    payload = parse_start_payload([answered["url"].removeprefix(start_prefix)])
+    assert payload is not None
+    assert payload.kind == INVITE_KIND
+    now = dt.datetime.now(dt.UTC)
+    assert verify_invite_token(TEST_BOT_TOKEN, tapper_tg_id, payload.token, now) == MEETING_ID
+    api.assert_method_just_called("answer_callback_query", times=1)
+
+
+EXTERNAL_INVITE_TAP = UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=False)
+
+
+@pytest.mark.parametrize("update", [EXTERNAL_INVITE_TAP], indirect=True)
 @pytest.mark.parametrize(
-    "update",
-    [UpdateRequest(callback_query=cb.CANCEL_INVITE_USER.with_id(MEETING_ID))],
-    indirect=True,
+    "status",
+    [None, UserStatus.JOINED_ONLY],
+    ids=["no_account", "account"],
 )
-async def test_fallback_invite_user_clears_context_and_sends_main_menu(
+async def test_an_invite_tap_outside_the_bot_chat_is_answered_with_the_start_link(
     handler_context: HandlerContext,
-    user_with_settings: User,
     mock_session: MockDbSession,
     meeting: Meetup,
-    metrics_client: MetricsClient,
+    claim_shared_card: ClaimSharedCard,
+    metrics: MetricAssertions,
+    caplog: pytest.LogCaptureFixture,
+    status: UserStatus | None,
+):
+    """Whoever holds the card gets the link and no private message is attempted: the card is what
+    authorizes the tap."""
+    caplog.set_level(logging.INFO)
+    setup_db(mock_session, create_user(id=2, tg_user_id=456), meeting)
+    claim_shared_card(meeting)
+    tapper = None if status is None else create_user(id=1, tg_user_id=123, status=status)
+    if tapper is not None:
+        mock_session.add_user(tapper)
+
+    context, state = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
+
+    assert state is None
+    assert_answered_with_invite_link(context.api, handler_context.update, 123)
+    context.api.assert_method_just_called("send_message_to_user", times=0)
+    metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
+    record = log_record(caplog, INVITE_LINK_EVENT)
+    assert record.__dict__["outcome"] == "link_handed_out"
+    assert record.__dict__["user_id"] == (tapper.db_id if tapper is not None else None)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [UpdateRequest(callback_query=cb.INVITE.with_id(MEETING_ID), from_bot_chat=False, language_code="es")],
+    indirect=True,
+)
+async def test_someone_without_an_account_is_told_in_their_language_that_the_meeting_is_full(
+    handler_context: HandlerContext,
+    mock_session: MockDbSession,
+    meeting: Meetup,
+    claim_shared_card: ClaimSharedCard,
+    caplog: pytest.LogCaptureFixture,
+):
+    """The tap opens no conversation, so its block line says none was cleared."""
+    caplog.set_level(logging.INFO)
+    setup_db(mock_session, create_user(id=2, tg_user_id=456), meeting)
+    claim_shared_card(meeting)
+    fill_meeting(meeting)
+
+    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
+
+    context.api.assert_answer_callback_query_called(
+        handler_context.update, text=MeetingInviteMessages.MEETING_FULL.text(lang="es_ES"), show_alert=True
+    )
+    assert log_record(caplog, "Meeting invitation blocked").__dict__["conversation_state_cleared"] is False
+
+
+@pytest.mark.parametrize("update", [EXTERNAL_INVITE_TAP], indirect=True)
+async def test_an_invite_tap_on_a_card_that_gives_no_claim_gets_no_link(
+    handler_context: HandlerContext,
+    mock_session: MockDbSession,
+    meeting: Meetup,
     metrics: MetricAssertions,
 ):
-    """Fallback handler clears context, sends main menu with unexpected-update message, emits a FAULT metric."""
-    setup_db(mock_session, user_with_settings, meeting)
+    """Signing a link is what the tap authorizes, so a card the meeting never claimed signs nothing. A
+    dying account counts as none, so even its own place on the meeting gives it no claim."""
+    setup_db(mock_session, create_user(id=2, tg_user_id=456), meeting)
+    dying_participant = create_user(id=1, tg_user_id=123, status=UserStatus.DELETION_REQUESTED)
+    mock_session.add_user(dying_participant)
+    create_joined_link(user=dying_participant, meetup=meeting)
 
-    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_FALLBACK, handler_context=handler_context)
+    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
 
-    # Context data should have been cleared
-    assert context.user_data is not None
-    assert len(context.user_data.registry) == 0
-
-    # Main menu should have been sent with the unexpected-updates message
-    expected_view = views_factory.main_menu_view(
-        RenderContext(lang=user_with_settings.lang),
-        message=MeetingInviteMessages.ADD_FAILED_RETRY.rich(lang=user_with_settings.lang),
-        counts=MeetingCounts(0, 0, 0),
+    context.api.assert_answer_callback_query_called(
+        handler_context.update, text=MeetingDisplayMessages.DELETED_BANNER.text(lang="en"), show_alert=True
     )
-    context.api.assert_send_message_to_user_called(user_with_settings, expected_view)
+    metrics.assert_emitted(name=MetricKey.UNAUTHORIZED_MEETING_CALLBACK, value=1)
 
-    # An abandoned flow counts on the Feature-dimensioned Error series, never on a series named
-    # after the branch that produced it — the handler ran to completion, so the invocation outcome
-    # stays Fault=0.
-    metrics.assert_emitted(name=MetricKey.ERROR, value=1.0, dimensions={"Feature": str(Feature.INVITE_USERS)}, times=1)
-    metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
-    metrics.assert_emitted(name=MetricKey.TIME, value=AnyFloat(), unit=MetricUnit.MILLISECONDS, times=1)
-    metrics.assert_emitted(name=MetricKey.DB_CONNECTIONS_ORPHANED, value=0, times=1)
+
+async def test_a_tap_on_another_card_leaves_an_open_invite_alone(
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    conversation: ConversationTester,
+    meeting: Meetup,
+    claim_shared_card: ClaimSharedCard,
+):
+    """The tap only hands out a link, so the invite typed in the bot's chat goes on for its own meeting."""
+    setup_db(mock_session, user_with_settings, meeting)
+    other_meeting = create_meetup(id=MEETING_ID + 1, title="Other meeting", invitation=True)
+    setup_db(mock_session, create_user(id=2, tg_user_id=456), other_meeting)
+    claim_shared_card(other_meeting)
+    steps = [
+        ConversationStep.callback(cb.INVITE.with_id(MEETING_ID), expected_state=ConversationInviteState.NAME),
+        ConversationStep(
+            UpdateRequest(callback_query=cb.INVITE.with_id(other_meeting.db_id), from_bot_chat=False),
+            expected_state=ConversationInviteState.NAME,
+        ),
+    ]
+
+    result = await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=steps)
+
+    assert result.last_context.user_data is not None
+    assert result.last_context.user_data.registry[ContextId.INVITE_USERS].meeting_id == MEETING_ID
+
+
+async def test_a_confirmed_invite_by_someone_without_setup_ends_on_the_setup_offer(
+    mock_session: MockDbSession, conversation: ConversationTester, meeting: Meetup
+):
+    """On the waiting list, so the recorded line is the one the guest landed on, not the default."""
+    meeting.waiting_list = True
+    meeting.max_members = 1
+    unfinished = create_user(id=1, tg_user_id=123, status=UserStatus.JOINED_ONLY)
+    setup_inviter(mock_session, unfinished, meeting, owner_id=456)
+
+    result = await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=INVITE_STEPS)
+
+    last = result.last_context
+    recorded = meeting_views.invitation_recorded_content(meeting, unfinished.lang, "Bruce Wayne", waiting_list=True)
+    last.api.assert_edit_message_called(last.get_update(), views_factory.setup_offer_view(unfinished.lang, recorded))
+    assert [link.user.first_name for link in meeting.joined_links if link.invited_by is unfinished] == ["Bruce Wayne"]
+
+
+async def test_a_meeting_closing_while_the_name_is_typed_ends_the_invite_in_a_new_message(
+    mock_session: MockDbSession, conversation: ConversationTester, meeting: Meetup
+):
+    """The name is a message, so there is no tap to alert and no screen of ours to replace."""
+    inviter = create_user(id=1, tg_user_id=123, status=UserStatus.MEMBER)
+    setup_inviter(mock_session, inviter, meeting, owner_id=456)
+    steps = [
+        ConversationStep.callback(
+            cb.INVITE.with_id(MEETING_ID),
+            expected_state=ConversationInviteState.NAME,
+            after=partial(fill_meeting, meeting),
+        ),
+        ConversationStep.message("Bruce Wayne", expected_state=None),
+    ]
+
+    result = await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=steps)
+
+    last = result.last_context
+    reason = MeetingInviteMessages.MEETING_FULL.rich(lang=inviter.lang)
+    last.api.assert_send_message_to_user_called(
+        inviter,
+        views_factory.main_menu_view(RenderContext(lang=inviter.lang), message=reason, counts=MeetingCounts(0, 0, 0)),
+    )
+    last.api.assert_edit_message_not_called()
+    last.api.assert_method_just_called("answer_callback_query", times=0)
+    assert last.user_data is not None
+    assert ContextId.INVITE_USERS not in last.user_data.registry
+
+
+async def test_a_cancel_by_a_left_owner_ends_on_the_setup_offer(
+    mock_session: MockDbSession, conversation: ConversationTester, meeting: Meetup
+):
+    """The owner's card belongs to members, so a LEFT owner gets the way into setup like anyone else."""
+    inviter = create_user(id=1, tg_user_id=123, status=UserStatus.LEFT)
+    setup_inviter(mock_session, inviter, meeting, owner_id=123)
+    steps = [
+        ConversationStep.callback(cb.INVITE.with_id(MEETING_ID), expected_state=ConversationInviteState.NAME),
+        ConversationStep.callback(cb.CANCEL_INVITE_USER.with_id(MEETING_ID)),
+    ]
+
+    result = await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=steps)
+
+    last = result.last_context
+    last.api.assert_edit_message_called(
+        last.get_update(),
+        views_factory.setup_offer_view(inviter.lang, MeetingInviteMessages.CANCELED.rich(lang=inviter.lang)),
+    )

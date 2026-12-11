@@ -771,7 +771,14 @@ class TelegramApiWrapper(Protocol):
         button: InlineResultsButton | None = None,
         cache_time: int = 60,
     ): ...
-    async def answer_callback_query(self, update: Update, text: str | FormattedText, show_alert: bool): ...
+    async def answer_callback_query(
+        self,
+        update: Update,
+        text: str | FormattedText | None = None,
+        show_alert: bool = False,
+        *,
+        url: str | None = None,
+    ): ...
     async def update_single_meeting_message(
         self,
         message: MessageModel,
@@ -1351,25 +1358,34 @@ class TelegramApi:
             return
         raise AnswerInlineQueryError(query_id)
 
-    async def answer_callback_query(self, update: Update, text: str | FormattedText, show_alert: bool):
+    async def answer_callback_query(
+        self,
+        update: Update,
+        text: str | FormattedText | None = None,
+        show_alert: bool = False,
+        *,
+        url: str | None = None,
+    ):
+        """Acknowledge a tap. Telegram opens a `url` from any bot only for a `t.me/<bot>?start=` link,
+        and the url is never logged: it can carry a signed token."""
         if isinstance(text, FormattedText) and text.entities:
             raise ValueError("Callback query text should not contain entities")
 
         _text = text.text if isinstance(text, FormattedText) else text
 
-        if len(_text) > CALLBACK_QUERY_TEXT_LIMIT:
+        if _text is not None and len(_text) > CALLBACK_QUERY_TEXT_LIMIT:
             raise CallbackQueryTextTooLong(_text)
         query = get_update_guards().valid_callback_query(update)
         await self._call_or_enqueue(
             "answer_callback_query",
-            partial(self._answer_callback_query_now, query.id, _text, show_alert),
+            partial(self._answer_callback_query_now, query.id, _text, show_alert, url),
             None,
-            {"query_id": query.id, "text_len": len(_text), "show_alert": show_alert},
+            {"query_id": query.id, "text_len": len(_text or ""), "show_alert": show_alert},
             idempotent=True,
         )
 
-    async def _answer_callback_query_now(self, query_id: str, text: str, show_alert: bool):
-        await self.adapter.bot.answer_callback_query(query_id, text=text, show_alert=show_alert)
+    async def _answer_callback_query_now(self, query_id: str, text: str | None, show_alert: bool, url: str | None):
+        await self.adapter.bot.answer_callback_query(query_id, text=text, show_alert=show_alert, url=url)
 
     def _render_meeting_message_edit(
         self,

@@ -5,12 +5,13 @@ from telegram import Update
 from telegram.ext import ConversationHandler
 
 from mitup_bot import guards, views
-from mitup_bot.acquisition import INLINE_KIND
+from mitup_bot.acquisition import INLINE_KIND, INVITE_KIND
 from mitup_bot.db import with_session
 from mitup_bot.mitup_types import TMitupContext
 from mitup_bot.utils.rich_message import datetime_link_content
 
 from .command_enums import CommandsId
+from .personal_filters import StartPayloadFilter
 from .registry import HandlersRegistry
 from .start_payload import StartPayload, parse_start_payload
 
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
 @HandlersRegistry.register_command(
     CommandsId.START_WITH_EXISTING_USER,
     command="start",
+    # The create-meeting conversation binds ahead of the invite one with this as an entry point,
+    # so an invite link has to be left for the invite conversation's own entry to match.
+    filters=~StartPayloadFilter(INVITE_KIND),
 )
 @with_session
 async def command_start_with_existing_user(

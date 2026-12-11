@@ -34,12 +34,12 @@ class MeetingHandlerId(HandlerId):
 
     # Invite users
     INVITE_USERS_CALLBACK = auto()
+    INVITE_USERS_START_LINK = auto()
     INVITE_USERS_CONVERSATION = auto()
     INVITE_USERS_NAME_MESSAGE = auto()
     INVITE_USERS_CONFIRM_CALLBACK = auto()
     INVITE_USERS_DECLINE_CALLBACK = auto()
     INVITE_USERS_CANCEL_CALLBACK = auto()
-    INVITE_USERS_FALLBACK = auto()
 
 
 class ConversationMeetingState(Enum):

@@ -10,12 +10,14 @@ reaches a meeting keeps working.
 import pytest
 
 import mitup_bot.utils.callbacks as cb
+from mitup_bot import bot_links
+from mitup_bot.acquisition import INVITE_KIND
 from mitup_bot.custom_context import ContextId
 from mitup_bot.handlers.meeting.enums import ConversationInviteState, MeetingHandlerId
-from mitup_bot.models import Meetup, User
+from mitup_bot.models import MeetingCounts, Meetup, User
 from mitup_bot.monitoring import Feature, MetricKey
 from mitup_bot.utils.messages import MeetingDisplayMessages, MeetingInviteMessages, MeetingJoinMessages
-from mitup_bot.views import MitupView, factory
+from mitup_bot.views import MitupView, RenderContext, factory
 from tests.helpers import (
     HandlerContext,
     MockDbSession,
@@ -486,18 +488,15 @@ async def test_invite_from_shared_card_is_allowed(
     handler_context: HandlerContext,
     claim_shared_card: ClaimSharedCard,
 ):
-    """Inviting off a shared card is how a non-participant legitimately enters the flow."""
+    """Inviting off a shared card is how a non-participant legitimately reaches the flow, through the
+    start link the tap is answered with."""
     register(mock_session, user_with_settings, stranger_meeting)
     claim_shared_card(stranger_meeting)
 
-    context, state = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
+    context, _ = await call_handler(MeetingHandlerId.INVITE_USERS_CONVERSATION, handler_context=handler_context)
 
-    assert state == ConversationInviteState.NAME
-    context.api.assert_answer_callback_query_called(
-        update=handler_context.update,
-        text=MeetingInviteMessages.GO_PRIVATE.text(lang=user_with_settings.lang),
-        show_alert=True,
-    )
+    answered = context.api.call_args("answer_callback_query").kwargs
+    assert answered["url"].startswith(bot_links.start_link(f"{INVITE_KIND}_{FORGED_MEETING_ID}_"))
 
 
 async def test_invite_confirm_cannot_be_redirected_to_another_meeting(
@@ -529,10 +528,14 @@ async def test_invite_confirm_cannot_be_redirected_to_another_meeting(
     confirm_context = result.last_context
     assert stranger_meeting.joined_links == [], "the forged meeting must not gain a participant"
     assert own_meeting.joined_links == [], "the authorized meeting must not be invited into either"
-    confirm_context.api.assert_answer_callback_query_called(
-        update=confirm_context.get_update(),
-        text=MeetingInviteMessages.MEETING_NOT_FOUND.text(lang=user_with_settings.lang),
-        show_alert=True,
+    lang = user_with_settings.lang
+    confirm_context.api.assert_edit_message_called(
+        confirm_context.get_update(),
+        factory.main_menu_view(
+            RenderContext(lang=lang),
+            message=MeetingInviteMessages.MEETING_NOT_FOUND.rich(lang=lang),
+            counts=MeetingCounts(0, 0, 0),
+        ),
     )
     # Each conversation step runs with its own metrics client, so assert on the confirm step's.
     MetricAssertions(confirm_context.metrics).assert_emitted(name=MetricKey.UNAUTHORIZED_MEETING_CALLBACK, value=1)

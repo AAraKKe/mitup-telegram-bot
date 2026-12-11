@@ -1,11 +1,10 @@
 from enum import Enum, auto
-from typing import Literal, cast, overload
+from typing import Literal, overload
 
 import structlog
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from telegram import CallbackQuery, Chat, ChosenInlineResult, InlineQuery, Message, Update
-from telegram import User as TgUser
 
 from mitup_bot.callback_data import (
     CallbackData,
@@ -611,27 +610,3 @@ async def conversation_meeting(
             meeting_id=meeting_id, action=action, user_db_id=user.db_id, lang=user.lang, flow_context=flow_context
         )
     return granted_meeting(found_meeting)
-
-
-async def user_registered(
-    update: Update,
-    session: AsyncSession,
-    context: TMitupContext,
-    alert_message: MessageBase,
-) -> User | None:
-    """
-    Context manager that yields the current user if they are subscribed to the bot.
-    If the user is not subscribed, the callback query is answered with an allert showing the `alert_message`.
-
-    The user comes back with no collections loaded, like `current_user`'s default.
-    """
-    try:
-        return await current_user(update, session)
-    except UserNotFound as e:
-        user = cast(TgUser, update.effective_user)  # We know the user exists here
-        if update.callback_query is None:
-            raise CallbackQueryNotSet(update) from e
-
-        await context.api.answer_callback_query(
-            update=update, text=alert_message.text(lang=user.language_code or "en"), show_alert=True
-        )

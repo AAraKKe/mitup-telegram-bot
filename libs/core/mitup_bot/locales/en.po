@@ -10,7 +10,7 @@ msgstr ""
 "Project-Id-Version: mitup_bot 0.0.1\n"
 "Report-Msgid-Bugs-To: https://gitlab.com/meetupbot/mitup-telegram-bot/issues/new\n"
 "POT-Creation-Date: 2024-10-05 16:34+0100\n"
-"PO-Revision-Date: 2026-12-08 23:42\n"
+"PO-Revision-Date: 2026-12-11 22:36\n"
 "Language: en\n"
 "MIME-Version: 1.0\n"
 "X-Crowdin-SourceKey: msgstr\n"
@@ -22,6 +22,10 @@ msgstr ""
 
 msgid "ButtonMessages.MAIN_MENU"
 msgstr "Main Menu"
+
+#. Button that starts setting up the bot, under the message that ends an invite.
+msgid "ButtonMessages.START_SETUP"
+msgstr "Start setup"
 
 msgid "ButtonMessages.GO_BACK"
 msgstr "≪"
@@ -454,6 +458,10 @@ msgstr "Free meetings can host up to ${cap} participants. Send a lower number, o
 msgid "RegistrationMessages.TIMEZONE_PROMPT"
 msgstr "Welcome to Mitup Bot ${first_name}!\n\nLet's start by setting your timezone. Send me the name of your city or, for a more accurate result, your location by pressing on 📎 and selecting Location.\n\n<b>Important</b>: we do not store your location and this information is only used to configure your timezone."
 
+#. Asks someone who has not set the bot up yet to do it, just above the Start setup button.
+msgid "RegistrationMessages.SETUP_AFTER_INVITE"
+msgstr "Take a minute to set up the bot so everything works for you."
+
 msgid "RegistrationMessages.REGISTRATION_COMPLETE"
 msgstr "<b>You're all set, welcome to Mitup!</b> Your timezone is set to ${timezone} and the bot is ready for you.\n\nEverything you need to create meetings and join others is in the menu below, and the ${user_guide} explains how it all works.\n\nIf Mitup helps you bring people together, you can support it anytime through Collaborate."
 
@@ -679,20 +687,11 @@ msgstr "There is an open spot in the meeting <b>${meeting_title}</b>. You have n
 msgid "MeetingJoinMessages.JOIN_LOCKED"
 msgstr "This meeting has already started and its attendees list is locked."
 
-msgid "MeetingInviteMessages.ON_EXIT"
-msgstr "<i>You were in the middle of inviting someone.</i>\nSend the name of the person to continue, or ${button_cancel} to exit."
-
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Add to Guest List</b>\n\nPlease reply with the name of the person you want to add."
 
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Confirm Addition</b>\n\nAre you sure you want to add <b>${name}</b> to the meeting <b>${meeting_title}</b>?"
-
-msgid "MeetingInviteMessages.OPEN_CHAT"
-msgstr "Start Private Chat\n\nTo add participants, you need to open a chat with me first."
-
-msgid "MeetingInviteMessages.GO_PRIVATE"
-msgstr "Continue in Private\n\nPlease switch to our private chat to send me the name."
 
 msgid "MeetingInviteMessages.SUCCESS"
 msgstr "<b>List Updated</b>\n\nUser <b>${name}</b> has been added to the meeting <b>${meeting_title}</b>."
@@ -722,8 +721,9 @@ msgstr "You were in the middle of inviting someone."
 msgid "MeetingInviteMessages.CANCELED"
 msgstr "The invitation process has been canceled."
 
-msgid "MeetingInviteMessages.ADD_FAILED_RETRY"
-msgstr "Something unexpected happened while adding the invited user. Please try again."
+#. Shown after opening an invite link that is no longer valid, above the main menu or Start setup.
+msgid "MeetingInviteMessages.LINK_NOT_VALID"
+msgstr "<b>Invite Link Not Valid</b>\n\nThis link has expired or was made for someone else. Tap Invite on the meeting card to get a new one."
 
 msgid "MeetingLifecycleMessages.PAST_DESCRIPTION"
 msgstr "This meeting is no longer active. Reactivate it to share it again, or delete it permanently."

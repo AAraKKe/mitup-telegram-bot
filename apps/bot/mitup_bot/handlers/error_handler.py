@@ -423,20 +423,21 @@ def should_ignore_error(error: Exception) -> bool:
 
 
 @db.with_session
-async def stored_lang(session: AsyncSession, update: Update | None) -> str | None:
+async def stored_caller(session: AsyncSession, update: Update | None) -> User | None:
+    """The caller's account row, or None when there is none to read."""
+    if update is not None and update.effective_user:
+        return await User.by_tg_user_id(session, update.effective_user.id)
+    return None
+
+
+async def stored_lang(update: Update | None) -> str | None:
     """Best-effort lookup of the language on the caller's account row.
 
     `None` means there was no row to read one from, which is a different answer from a row whose
     language happens to be the project default: a caller with no row still has the client's
     `language_code` left to fall back to, and only this shape lets a caller distinguish the two.
     """
-    if (
-        update is not None
-        and update.effective_user
-        and (user := await User.by_tg_user_id(session, update.effective_user.id))
-    ):
-        return user.lang
-    return None
+    return caller.lang if (caller := await stored_caller(update)) is not None else None
 
 
 async def resolve_lang(update: Update | None) -> str:
@@ -506,10 +507,10 @@ async def handler(context: TMitupContext, error: Exception, env: Env) -> FaultOu
     # An account row that no longer resolves is what the deletion and cleanup runs leave behind, and
     # every button its owner is still holding goes through it. In the caller's own chat with the bot
     # that is an expected business state, answered with the notice naming the /start that puts them
-    # back. Every other surface answers an unregistered caller through its own
-    # `guards.user_registered` before any code that can raise this runs, so one arriving from there
-    # means the path was left unguarded: it falls through to the fault classification below, where
-    # the caller gets an alert instead of a /start that would land in somebody else's chat.
+    # back. Every other surface serves an unregistered caller itself before any code that can raise
+    # this runs, so one arriving from there means the path was left unguarded: it falls through to the
+    # fault classification below, where the caller gets an alert instead of a /start that would land in
+    # somebody else's chat.
     update = context.telegram_update
     if isinstance(error, UserNotFound) and update is not None and can_reply_in_bot_chat(update):
         await handle_user_not_found(context, update)

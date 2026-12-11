@@ -128,7 +128,7 @@ A non-handler broadcast (mutate state, then fan out) wraps each critical section
 | `edit_message()` | Edit an existing message (handles inline messages too) |
 | `delete_message()` | Remove the message an update was tapped on, answering whether Telegram took it |
 | `answer_inline_query()` | Respond to an inline query with results (`cache_time` defaults to 60s; pass `0` for dynamic results) |
-| `answer_callback_query()` | Acknowledge a button press |
+| `answer_callback_query()` | Acknowledge a button press, optionally with a notice or a `url` to open (Telegram lets any bot open only a `t.me/<bot>?start=` link) |
 | `update_single_meeting_message()` | Update one stored meeting message |
 | `update_meeting_messages()` | Broadcast meeting state to all stored messages |
 | `notify_users_promoted_from_waiting_list()` | Notify users promoted from waiting list |

@@ -17,7 +17,9 @@ from mitup_bot.utils.messages import (
     HelpMessages,
     MainMenuMessages,
     MeetingCreationMessages,
+    MeetingInviteMessages,
     PrivacyMessages,
+    RegistrationMessages,
     SettingsMessages,
 )
 from mitup_bot.utils.rich_message import RichContent, RichDocument, RichTag, button_content, button_row_content
@@ -588,3 +590,20 @@ def test_conversation_interrupted_view_is_a_nudge_with_its_cancel_chip_inline(la
     assert view.message == MeetingCreationMessages.ON_EXIT.rich(lang=lang, button_cancel=cancel)
     assert button_content(cancel).html in view.message.html
     assert view.menu == []
+
+
+def test_the_setup_offer_says_what_happened_then_leads_into_setup(lang: str):
+    outcome = MeetingInviteMessages.CANCELED.rich(lang=lang)
+
+    view = factory.setup_offer_view(lang, outcome)
+
+    lead = RegistrationMessages.SETUP_AFTER_INVITE.rich(lang=lang).text
+    assert view.message.text == f"{outcome.text}\n\n{lead}"
+    assert view.menu == [[ButtonConfig(text=ButtonMessages.START_SETUP.text(lang=lang), callback_data=cb.START_SETUP)]]
+
+
+def test_the_setup_offer_stands_alone_when_nothing_happened(lang: str):
+    view = factory.setup_offer_view(lang)
+
+    assert view.message.text == RegistrationMessages.SETUP_AFTER_INVITE.rich(lang=lang).text
+    assert view.menu == [[ButtonConfig(text=ButtonMessages.START_SETUP.text(lang=lang), callback_data=cb.START_SETUP)]]

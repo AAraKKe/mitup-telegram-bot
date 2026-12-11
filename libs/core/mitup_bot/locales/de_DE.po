@@ -20,6 +20,9 @@ msgstr ""
 msgid "ButtonMessages.MAIN_MENU"
 msgstr "Hauptmenü"
 
+msgid "ButtonMessages.START_SETUP"
+msgstr "Einrichtung starten"
+
 msgid "ButtonMessages.GO_BACK"
 msgstr "≪"
 
@@ -379,6 +382,9 @@ msgstr "Kostenlose Treffen können bis zu ${cap} Teilnehmer haben. Sende eine kl
 msgid "RegistrationMessages.TIMEZONE_PROMPT"
 msgstr "Willkommen bei Mitup Bot ${first_name}!\n\nBeginnen wir mit der Einstellung deiner Zeitzone. Sende mir den Namen deiner Stadt oder, für ein genaueres Ergebnis, deinen Standort, indem du auf 📎 tippst und Standort auswählst.\n\n<b>Wichtig</b>: Wir speichern deinen Standort nicht und diese Information wird nur zur Konfiguration deiner Zeitzone verwendet."
 
+msgid "RegistrationMessages.SETUP_AFTER_INVITE"
+msgstr "Nimm dir kurz Zeit, den Bot einzurichten, damit alles für dich funktioniert."
+
 msgid "RegistrationMessages.REGISTRATION_COMPLETE"
 msgstr "<b>Alles bereit, willkommen bei Mitup!</b> Deine Zeitzone ist ${timezone} und der Bot ist startklar für dich.\n\nAlles, was du brauchst, um Treffen zu erstellen und anderen beizutreten, findest du im Menü unten, und das ${user_guide} erklärt, wie alles funktioniert.\n\nWenn Mitup dir hilft, Leute zusammenzubringen, kannst du es jederzeit über Mithelfen unterstützen."
 
@@ -565,20 +571,11 @@ msgstr "Es gibt einen freien Platz im Treffen <b>${meeting_title}</b>. Du bist v
 msgid "MeetingJoinMessages.JOIN_LOCKED"
 msgstr "Dieses Treffen hat bereits begonnen und seine Teilnehmerliste ist gesperrt."
 
-msgid "MeetingInviteMessages.ON_EXIT"
-msgstr "<i>Du warst gerade dabei, jemanden einzuladen.</i>\nSende den Namen der Person, um fortzufahren, oder tippe auf ${button_cancel}."
-
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Zur Gästeliste hinzufügen</b>\n\nBitte antworte mit dem Namen der Person, die du hinzufügen möchtest."
 
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Hinzufügen bestätigen</b>\n\nBist du sicher, dass du <b>${name}</b> zum Treffen <b>${meeting_title}</b> hinzufügen möchtest?"
-
-msgid "MeetingInviteMessages.OPEN_CHAT"
-msgstr "Privaten Chat starten\n\nUm Teilnehmer hinzuzufügen, musst du zunächst einen Chat mit mir öffnen."
-
-msgid "MeetingInviteMessages.GO_PRIVATE"
-msgstr "Weiter im privaten Chat\n\nBitte wechsle in unseren privaten Chat, um mir den Namen zu senden."
 
 msgid "MeetingInviteMessages.SUCCESS"
 msgstr "<b>Liste aktualisiert</b>\n\n<b>${name}</b> wurde zum Treffen <b>${meeting_title}</b> hinzugefügt."
@@ -604,8 +601,8 @@ msgstr "Du warst gerade dabei, jemanden einzuladen."
 msgid "MeetingInviteMessages.CANCELED"
 msgstr "Die Einladung wurde abgebrochen."
 
-msgid "MeetingInviteMessages.ADD_FAILED_RETRY"
-msgstr "Beim Hinzufügen der eingeladenen Person ist etwas Unerwartetes passiert. Bitte versuche es erneut."
+msgid "MeetingInviteMessages.LINK_NOT_VALID"
+msgstr "<b>Einladungslink ungültig</b>\n\nDieser Link ist abgelaufen oder wurde für eine andere Person erstellt. Tippe auf der Treffen-Karte auf Einladen, um einen neuen zu bekommen."
 
 msgid "MeetingLifecycleMessages.PAST_DESCRIPTION"
 msgstr "Dieses Treffen ist nicht mehr aktiv. Reaktiviere es, um es erneut zu teilen, oder lösche es dauerhaft."

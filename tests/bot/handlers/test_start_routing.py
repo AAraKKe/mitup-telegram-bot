@@ -8,35 +8,58 @@ drive a real application with the production registry bound, so the group -1 / g
 is exercised exactly as in production rather than handler-by-handler.
 """
 
+import datetime as dt
+import logging
 from collections.abc import AsyncGenerator, Iterator
 from typing import ClassVar, cast
 from unittest import mock
 
 import pytest
+from pydantic import SecretStr
 from sqlmodel import select
 from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, ConversationHandler, ExtBot
 
+from mitup_bot.acquisition import INVITE_KIND
 from mitup_bot.custom_context import BOT_CONFIG_KEY, MitupContext, MitupUserData
 from mitup_bot.handler_id import HandlerId
 from mitup_bot.handlers import HandlersRegistry
-from mitup_bot.handlers.meeting.enums import ConversationMeetingState, MeetingHandlerId
+from mitup_bot.handlers.meeting.enums import ConversationInviteState, ConversationMeetingState, MeetingHandlerId
+from mitup_bot.handlers.meeting.invite_users import INVITE_LINK_EVENT
 from mitup_bot.handlers.registration_process.enums import (
     ConversationRegistrationProcessState,
     RegistrationProcessHandlerId,
 )
-from mitup_bot.models import MeetingCounts, User
+from mitup_bot.invite_link import INVITE_LINK_LIFETIME, mint_invite_payload
+from mitup_bot.models import MeetingCounts, Meetup, User
 from mitup_bot.models.users import UserStatus
 from mitup_bot.patreon.pairing import PAIRING_DEEP_LINK_PREFIX
 from mitup_bot.translations import TranslationEngine
-from mitup_bot.utils import CommonMessages, PrivacyMessages, RegistrationMessages
+from mitup_bot.utils import CommonMessages, MeetingInviteMessages, PrivacyMessages, RegistrationMessages
+from mitup_bot.utils import callbacks as cb
 from mitup_bot.utils.rich_message import RichContent, datetime_link_content
-from mitup_bot.views import RenderContext
+from mitup_bot.views import MitupView, RenderContext
 from mitup_bot.views.collaborate import patreon_link_needs_setup_view
-from mitup_bot.views.factory import create_meeting_view, main_menu_view
-from tests.helpers import MockApi, UpdateRequest, create_bot_config, create_user, make_test_metrics_client
+from mitup_bot.views.factory import (
+    create_meeting_view,
+    deleted_meeting_view,
+    main_menu_view,
+    request_information_with_cancel_view,
+    setup_offer_view,
+)
+from mitup_bot.views.meeting import invitation_recorded_content
+from tests.helpers import (
+    MockApi,
+    UpdateRequest,
+    create_bot_config,
+    create_meetup,
+    create_member,
+    create_user,
+    make_test_metrics_client,
+)
 from tests.helpers.constants import DEFAULT_CHAT_ID, DEFAULT_TG_USER_PARAMS
 from tests.helpers.fixtures import create_update
+from tests.helpers.logs import log_record
 from tests.helpers.stub_db import MockDbSession
 
 # PTB keys per_chat=True/per_user=True conversation state by (chat_id, user_id); the update
@@ -408,3 +431,241 @@ async def test_main_menu_appears_only_after_the_timezone_is_answered(
         update, main_menu_view(RenderContext(lang=lang), counts=MeetingCounts(0, 0, 0))
     )
     assert registration._conversations.get(CONVERSATION_KEY) is None
+
+
+# --- The invite deep link ---
+
+INVITE_MEETING_ID = 999
+# The invite conversation is registered per_chat=False, so PTB keys it by user alone.
+INVITE_CONVERSATION_KEY = (DEFAULT_TG_USER_PARAMS["id"],)
+# The token `create_bot_config` stashes, from which the link signing key is derived.
+TEST_BOT_TOKEN = SecretStr("test-token")
+
+
+@pytest.fixture
+def invite_meeting(mock_session: MockDbSession) -> Meetup:
+    owner = create_member(id=2, tg_user_id=456)
+    meeting = create_meetup(id=INVITE_MEETING_ID, title="Board games", invitation=True)
+    owner.meetups.append(meeting)
+    mock_session.add_object(meeting, "id")
+    return meeting
+
+
+def invite_link_start(
+    tg_user_id: int = DEFAULT_TG_USER_PARAMS["id"], minted_at: dt.datetime | None = None, payload: str | None = None
+) -> Update:
+    """The `/start` an Invite tap's deep link sends, minted for *tg_user_id* unless *payload* is given."""
+    minted = mint_invite_payload(TEST_BOT_TOKEN, tg_user_id, INVITE_MEETING_ID, minted_at or dt.datetime.now(dt.UTC))
+    return create_update(UpdateRequest(command="start", command_args=payload or minted))
+
+
+def name_prompt(lang: str) -> MitupView:
+    return request_information_with_cancel_view(
+        RenderContext(lang=lang),
+        message=MeetingInviteMessages.PROMPT.rich(lang=lang),
+        callback_data=cb.CANCEL_INVITE_USER.with_id(INVITE_MEETING_ID),
+    )
+
+
+def invite_state() -> object:
+    return conversation_for(MeetingHandlerId.INVITE_USERS_CONVERSATION)._conversations.get(INVITE_CONVERSATION_KEY)
+
+
+def onboarding_state() -> object:
+    return conversation_for(RegistrationProcessHandlerId.TIMEZONE_CONVERSATION)._conversations.get(CONVERSATION_KEY)
+
+
+async def invite_bruce(app: Application) -> MockApi:
+    """Answer the name prompt and confirm, returning the api of the confirmation."""
+    await process_update(app, create_update(UpdateRequest(message_text="Bruce Wayne")))
+    assert invite_state() is ConversationInviteState.CONFIRMATION
+    return await process_update(
+        app, create_update(UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(INVITE_MEETING_ID)))
+    )
+
+
+async def test_a_newcomer_invites_first_then_enters_setup_from_the_offer(
+    routing_app: Application, mock_session: MockDbSession, invite_meeting: Meetup, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO)
+    start_api = await process_update(routing_app, invite_link_start())
+
+    followed = log_record(caplog, INVITE_LINK_EVENT)
+    assert (followed.__dict__["outcome"], followed.__dict__["status"]) == ("name_prompted", "onboarding")
+
+    newcomer = store_created_user(mock_session)
+    assert newcomer.status is UserStatus.ONBOARDING
+    assert newcomer.acquisition_source == INVITE_KIND
+    start_api.assert_send_message_to_user_called(newcomer, name_prompt(newcomer.lang))
+    assert invite_state() is ConversationInviteState.NAME
+    assert onboarding_state() is None
+
+    confirm_api = await invite_bruce(routing_app)
+
+    assert [link.user.first_name for link in invite_meeting.joined_links] == ["Bruce Wayne"]
+    confirm = RecordingContext.created[-1].get_update()
+    confirm_api.assert_edit_message_called(
+        confirm,
+        setup_offer_view(
+            newcomer.lang, invitation_recorded_content(invite_meeting, newcomer.lang, "Bruce Wayne", waiting_list=False)
+        ),
+    )
+    confirm_api.assert_send_message_not_called()
+    assert invite_state() is None
+    assert onboarding_state() is None
+    assert newcomer.status is UserStatus.ONBOARDING
+
+    setup_tap = create_update(UpdateRequest(callback_query=cb.START_SETUP))
+    setup_api = await process_update(routing_app, setup_tap)
+
+    assert setup_api.call_args("answer_callback_query").kwargs == {"update": setup_tap}
+    setup_api.assert_send_message_called(
+        setup_tap, RegistrationMessages.TIMEZONE_PROMPT.rich(first_name=newcomer.first_name, lang=newcomer.lang)
+    )
+    assert onboarding_state() is ConversationRegistrationProcessState.TIMEZONE
+    assert newcomer.status is UserStatus.ONBOARDING
+
+
+async def test_an_existing_row_without_setup_is_reused_with_its_status(
+    routing_app: Application, mock_session: MockDbSession, invite_meeting: Meetup
+):
+    joined_only = create_user(id=1, tg_user_id=DEFAULT_TG_USER_PARAMS["id"], status=UserStatus.JOINED_ONLY)
+    mock_session.add_user(joined_only)
+
+    start_api = await process_update(routing_app, invite_link_start())
+
+    start_api.assert_send_message_to_user_called(joined_only, name_prompt(joined_only.lang))
+    mock_session.assert_not_added()
+    assert joined_only.status is UserStatus.JOINED_ONLY
+
+
+async def test_an_invite_link_ends_onboarding_in_progress_and_takes_the_name_as_the_guest(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    invite_meeting: Meetup,
+    get_timezone_from_api: mock.MagicMock,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.INFO)
+    await process_update(routing_app, create_update(UpdateRequest(command="start")))
+    newcomer = store_created_user(mock_session)
+    assert onboarding_state() is ConversationRegistrationProcessState.TIMEZONE
+
+    start_api = await process_update(routing_app, invite_link_start())
+
+    start_api.assert_send_message_to_user_called(newcomer, name_prompt(newcomer.lang))
+    assert onboarding_state() is None
+    assert invite_state() is ConversationInviteState.NAME
+    assert log_record(caplog, "Onboarding entry declined").__dict__["reason"] == "invite_link_first"
+
+    await process_update(routing_app, create_update(UpdateRequest(message_text="Bruce Wayne")))
+
+    assert invite_state() is ConversationInviteState.CONFIRMATION
+    get_timezone_from_api.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("member", "minted_for_another_user", "reason", "level"),
+    [(True, True, "signature_mismatch", logging.WARNING), (False, False, "expired", logging.INFO)],
+    ids=["member_foreign_link", "not_onboarded_expired_link"],
+)
+async def test_a_link_that_opens_nothing_ends_on_one_screen_saying_so(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    invite_meeting: Meetup,
+    caplog: pytest.LogCaptureFixture,
+    member: bool,
+    minted_for_another_user: bool,
+    reason: str,
+    level: int,
+):
+    """An expired link is the ordinary end of one; a link never valid for this user is worth a warning."""
+    caplog.set_level(logging.INFO)
+    user_with_settings.status = UserStatus.MEMBER if member else UserStatus.JOINED_ONLY
+    if member:
+        register_member(mock_session, user_with_settings)
+    else:
+        mock_session.add_user(user_with_settings)
+    if minted_for_another_user:
+        start = invite_link_start(tg_user_id=DEFAULT_TG_USER_PARAMS["id"] + 1)
+    else:
+        start = invite_link_start(minted_at=dt.datetime.now(dt.UTC) - INVITE_LINK_LIFETIME - dt.timedelta(minutes=1))
+
+    api = await process_update(routing_app, start)
+
+    lang = user_with_settings.lang
+    refusal = MeetingInviteMessages.LINK_NOT_VALID.rich(lang=lang)
+    expected = (
+        main_menu_view(RenderContext(lang=lang), message=refusal, counts=MeetingCounts(0, 0, 0))
+        if member
+        else setup_offer_view(lang, refusal)
+    )
+    api.assert_send_message_to_user_called(user_with_settings, expected)
+    assert invite_state() is None
+    assert onboarding_state() is None
+    assert invite_meeting.joined_links == []
+    record = log_record(caplog, INVITE_LINK_EVENT)
+    assert (record.levelno, record.__dict__["outcome"], record.__dict__["reason"]) == (level, "refused", reason)
+    # A member never enters the onboarding funnel, so no line of it names them.
+    assert ("Onboarding user resolved" in caplog.messages) is not member
+
+
+async def test_a_link_to_a_meeting_that_stopped_taking_guests_is_refused_politely(
+    routing_app: Application, mock_session: MockDbSession, user_with_settings: User, invite_meeting: Meetup
+):
+    user_with_settings.status = UserStatus.MEMBER
+    register_member(mock_session, user_with_settings)
+    invite_meeting.allow_invitation = False
+
+    api = await process_update(routing_app, invite_link_start())
+
+    lang = user_with_settings.lang
+    api.assert_send_message_to_user_called(
+        user_with_settings,
+        main_menu_view(
+            RenderContext(lang=lang),
+            message=MeetingInviteMessages.INVITES_DISABLED.rich(lang=lang),
+            counts=MeetingCounts(0, 0, 0),
+        ),
+    )
+    assert invite_state() is None
+
+
+async def test_a_link_to_a_meeting_that_is_gone_shows_the_deleted_meeting_screen(
+    routing_app: Application, mock_session: MockDbSession, user_with_settings: User
+):
+    user_with_settings.status = UserStatus.MEMBER
+    register_member(mock_session, user_with_settings)
+    start = invite_link_start()
+
+    api = await process_update(routing_app, start)
+
+    lang = user_with_settings.lang
+    api.assert_send_message_called(
+        start,
+        deleted_meeting_view(RenderContext(lang=lang)).with_footnote(
+            MeetingInviteMessages.FLOW_CONTEXT.rich(lang=lang)
+        ),
+    )
+    assert invite_state() is None
+
+
+async def test_a_member_tapping_an_old_start_setup_button_gets_the_main_menu(
+    routing_app: Application, mock_session: MockDbSession, user_with_settings: User, invite_meeting: Meetup
+):
+    """The tap is claimed whole: it is answered once, and an invite in progress keeps going."""
+    user_with_settings.status = UserStatus.MEMBER
+    register_member(mock_session, user_with_settings)
+    await process_update(routing_app, invite_link_start())
+    assert invite_state() is ConversationInviteState.NAME
+    tap = create_update(UpdateRequest(callback_query=cb.START_SETUP))
+
+    api = await process_update(routing_app, tap)
+
+    assert api.call_args_list("answer_callback_query") == [mock.call(update=tap)]
+    api.assert_edit_message_called(
+        tap, main_menu_view(RenderContext(lang=user_with_settings.lang), counts=MeetingCounts(0, 0, 0))
+    )
+    assert onboarding_state() is None
+    assert invite_state() is ConversationInviteState.NAME

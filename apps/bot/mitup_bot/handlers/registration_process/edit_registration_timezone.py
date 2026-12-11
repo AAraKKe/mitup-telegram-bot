@@ -6,15 +6,18 @@ from telegram import Location, MessageEntity, Update
 from telegram.ext import ApplicationHandlerStop, ConversationHandler, filters
 
 from mitup_bot import guards, timezone_api
+from mitup_bot.acquisition import INVITE_KIND
 from mitup_bot.db import with_session
 from mitup_bot.handlers.registry import HandlersRegistry
-from mitup_bot.handlers.start_payload import start_acquisition_source
+from mitup_bot.handlers.start_payload import parse_start_payload, start_acquisition_source
 from mitup_bot.handlers.utils import message_kind
 from mitup_bot.mitup_types import TMitupContext
 from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring import Feature
 from mitup_bot.timezone_api import TimezoneInputMethod, TimezoneLookupFailure
 from mitup_bot.utils import PrivacyMessages, RegistrationMessages
+from mitup_bot.utils import callbacks as cb
+from mitup_bot.views import factory
 
 from .enums import REGISTRATION_HANDLERS_GROUP, ConversationRegistrationProcessState, RegistrationProcessHandlerId
 from .utils import (
@@ -36,6 +39,13 @@ log = structlog.get_logger(__name__)
 async def command_start_with_new_user(
     update: Update, context: TMitupContext
 ) -> ConversationRegistrationProcessState | int:
+    payload = parse_start_payload(context.args)
+    if payload is not None and payload.kind == INVITE_KIND:
+        # Invite first: ending every conversation here, ahead of the flows that answer any command with
+        # their own screen, lets the update fall through to the invite conversation.
+        log.info("Onboarding entry declined", reason="invite_link_first")
+        context.clean_all_user_data(reason="invite_link")
+        return ConversationHandler.END
     state = await start_onboarding(update, context)
     if state is None:
         # Already a MEMBER: their /start belongs to the group-0 handlers (main menu /
@@ -44,6 +54,38 @@ async def command_start_with_new_user(
     # Claim the update so the group-0 /start handler never sees it. Raised outside
     # start_onboarding so the session commits before the exception unwinds.
     raise ApplicationHandlerStop(state)
+
+
+@HandlersRegistry.register_callback_query(
+    RegistrationProcessHandlerId.START_SETUP_CALLBACK,
+    callback_data=cb.START_SETUP,
+    bindable=False,
+    auto_answer=False,
+)
+@claim_update
+async def callback_query_start_setup(
+    update: Update, context: TMitupContext
+) -> ConversationRegistrationProcessState | int:
+    """Start onboarding, or put the main menu in place of an offer still on screen after setup.
+
+    The update is always claimed: left to the default group, the tap would end an invite in progress
+    and be answered a second time.
+    """
+    # Answered first: claiming the update raises past the registry's own answer.
+    await context.api.answer_callback_query(update)
+    if (state := await start_onboarding(update, context)) is not None:
+        return state
+    await replace_with_main_menu(update, context)
+    return ConversationHandler.END
+
+
+@with_session
+async def replace_with_main_menu(session: AsyncSession, update: Update, context: TMitupContext):
+    user = await guards.current_user(update, session)
+    view = factory.main_menu_view(
+        guards.render_context(user, update, context), counts=await user.meeting_counts(session)
+    )
+    await context.api.edit_message(update, view)
 
 
 @with_session
@@ -160,7 +202,10 @@ async def registration_timezone_invalid_input_handler(
 
 HandlersRegistry.register_conversation_handler(
     RegistrationProcessHandlerId.TIMEZONE_CONVERSATION,
-    entry_points_handler_names=[RegistrationProcessHandlerId.TIMEZONE_COMMAND],
+    entry_points_handler_names=[
+        RegistrationProcessHandlerId.TIMEZONE_COMMAND,
+        RegistrationProcessHandlerId.START_SETUP_CALLBACK,
+    ],
     states={
         ConversationRegistrationProcessState.TIMEZONE: [
             RegistrationProcessHandlerId.TIMEZONE_MESSAGE_WITH_TEXT,

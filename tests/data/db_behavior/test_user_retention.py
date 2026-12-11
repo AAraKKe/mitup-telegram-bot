@@ -1,13 +1,13 @@
 """DB-integration tests for the LEFT-user retention guards in `user_cleanup`.
 
 `INACTIVE_USERS_SELECT_STATEMENT` only nominates a LEFT user for deletion once no active meeting
-depends on them — neither an active meeting they own nor an active meeting they joined. Those
-guards are two `NOT EXISTS` subqueries whose truth is decided by real SQL over real rows; a mock
+depends on them: none they own, none they joined, and none they invited a guest into. Those
+guards are `NOT EXISTS` subqueries whose truth is decided by real SQL over real rows; a mock
 session cannot evaluate them, so the cases live here. `DELETION_REQUESTED_USERS_SELECT_STATEMENT`
 carries no such guard — a privacy erasure proceeds regardless of meetings — which is pinned too.
 
 `DEMOTABLE_LEFT_USERS_SELECT_STATEMENT` splits the retained users: past the grace period, one whose
-only remaining tie is a join link is demoted instead of kept whole. Its grace comparison is
+only remaining tie is a join link or a guest is demoted instead of kept whole. Its grace comparison is
 `left_time + interval < now()` evaluated by Postgres, so those cases belong here as well.
 
 Throwaway data uses the 998_6xx range (single-session, never committed).
@@ -106,6 +106,25 @@ async def test_left_user_with_active_joined_meeting_is_retained(db_session: Asyn
     assert joiner.id not in await inactive_user_ids(db_session)
 
 
+@pytest.mark.parametrize("active", [True, False], ids=["guest_in_an_active_meeting", "guest_in_an_inactive_meeting"])
+async def test_left_inviter_is_retained_only_while_their_guest_is_in_an_active_meeting(
+    db_session: AsyncSession, active: bool
+):
+    """The guest's link names its inviter and would lose the name with the inviter's row."""
+    host = make_user(998_620, status=UserStatus.MEMBER)
+    inviter = make_user(998_621)
+    guest = User(first_name="Guest", tg_user_id=-1, status=UserStatus.JOINED_ONLY)
+    db_session.add_all([host, inviter, guest])
+    await db_session.flush()
+    meeting = make_meetup(host, active=active)
+    db_session.add(meeting)
+    await db_session.flush()
+    db_session.add(JoinedUsers(user=guest, meetup=meeting, invited_by=inviter))
+    await db_session.flush()
+
+    assert (inviter.id in await inactive_user_ids(db_session)) is not active
+
+
 async def test_left_user_with_only_inactive_meetings_is_selected(db_session: AsyncSession):
     """A LEFT user whose owned and joined meetings are all inactive is safe to purge."""
     host = make_user(998_604, status=UserStatus.MEMBER)
@@ -155,6 +174,24 @@ async def test_left_user_past_grace_with_only_a_join_link_is_demotable(db_sessio
     # The join link keeps the same user out of the purge, which is what makes the two passes
     # mutually exclusive.
     assert subject.id not in await inactive_user_ids(db_session)
+
+
+async def test_left_user_past_grace_kept_only_by_a_guest_is_demotable(db_session: AsyncSession):
+    """A guest they invited is a tie like their own link: the demotion drops the account and the
+    JOINED_ONLY purge then keeps the row while the guest's meeting is active."""
+    host = make_user(998_630, status=UserStatus.MEMBER)
+    inviter = make_user(998_631, left_time=days_ago(GRACE_DAYS + 1))
+    guest = User(first_name="Guest", tg_user_id=-1, status=UserStatus.JOINED_ONLY)
+    db_session.add_all([host, inviter, guest])
+    await db_session.flush()
+    meeting = make_meetup(host, active=True)
+    db_session.add(meeting)
+    await db_session.flush()
+    db_session.add(JoinedUsers(user=guest, meetup=meeting, invited_by=inviter))
+    await db_session.flush()
+
+    assert inviter.id in await demotable_user_ids(db_session)
+    assert inviter.id not in await inactive_user_ids(db_session)
 
 
 async def test_left_user_within_grace_is_not_demotable(db_session: AsyncSession):

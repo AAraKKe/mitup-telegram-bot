@@ -21,9 +21,8 @@ Guards live in `libs/telegram/mitup_bot/guards.py`. They validate handler inputs
 | `current_user` | `(update, session, *, load_collections=False)` | `User` | `UserNotFound` (in the bot's own chat the global error handler answers it with the missing-account notice and no fault; on any other surface it is a fault — see the `error-handling` skill) |
 | `member_user` | `(update, session)` | `User \| None` (only when status is MEMBER) | — |
 | `user_language` | `(update, session)` | `str` (lang code or fallback) | — |
-| `user_registered` | `(update, session, context, alert_message)` | `User \| None` | — (answers callback query with alert) |
 
-Use `current_user` for all handlers that require an authenticated user. Use `user_registered` only when an unauthenticated user is a valid, non-fatal case (e.g. inline query handlers). `member_user` gates `/start` routing between the member flow and re-onboarding.
+Use `current_user` for all handlers that require an authenticated user. A surface that serves a caller with no account resolves them itself with `User.by_tg_user_id` (see "A caller without an account" below). `member_user` gates `/start` routing between the member flow and re-onboarding.
 
 ### `load_collections`
 
@@ -163,7 +162,7 @@ above — read that section first for the part both share.
 `shared_meeting` accepts `user=None` only when the call passes `allow_anonymous=True`. Unlike
 `meeting` it carries no access-profile to key an overload on, so the opt-in *is* the discriminator:
 the overloads type-check a `User | None` on that shape alone, and join, leave and the invite entry
-point keep their `User` guarantee without doing anything. The flag widens the type only — it changes
+in the bot's chat keep their `User` guarantee without doing anything. The flag widens the type only: it changes
 no branch inside the guard. Set it where a surface means to serve a caller with no account, which
 also makes that capability visible at the call site instead of only in the signature.
 
@@ -172,8 +171,10 @@ for them, leaving the meeting's `public` flag and the message-bound arms, so an 
 through on "you are tapping a real card this meeting claims" and nothing else. All three
 `SharedMeetingError` subclasses take `user_db_id: int | None` to name them.
 
-Attach-to-chat is the surface that relies on this — the "Make it searchable" button renders on every
-card that is not already searchable, so the caller is whoever received it.
+Attach-to-chat relies on this: the "Make it searchable" button renders on every
+card that is not already searchable, so the caller is whoever received it. So does the Invite tap
+outside the bot's chat, which answers whoever holds the card with a signed `/start` link and creates
+no row; the account comes with that `/start`.
 `views.meeting.keyboard_for_update` takes `User | None` for the same reason and gives an anonymous
 caller the participant's keyboard, since they own nothing. Join and leave still resolve a `User`:
 they register a `JOINED_ONLY` row for an unregistered caller, because joining is an act of the

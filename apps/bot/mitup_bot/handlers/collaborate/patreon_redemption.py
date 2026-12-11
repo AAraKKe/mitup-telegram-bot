@@ -19,7 +19,7 @@ from telegram.ext import ApplicationHandlerStop
 from mitup_bot import guards, patreon_link
 from mitup_bot.db import with_session
 from mitup_bot.exceptions import EffectiveUserNotSet
-from mitup_bot.handlers.personal_filters import PatreonPairingStartFilter
+from mitup_bot.handlers.personal_filters import StartPayloadFilter
 from mitup_bot.handlers.registry import HandlersRegistry
 from mitup_bot.handlers.start_payload import parse_start_payload
 from mitup_bot.mitup_types import TMitupContext
@@ -124,7 +124,7 @@ def language_for(update: Update, user: User | None) -> str:
     CollaborateHandlerId.PATREON_LINK_REDEEM,
     command="start",
     group=PATREON_PAIRING_HANDLERS_GROUP,
-    filters=PatreonPairingStartFilter(),
+    filters=StartPayloadFilter(pairing.PAIRING_DEEP_LINK_PREFIX),
 )
 @claim_update
 @with_session

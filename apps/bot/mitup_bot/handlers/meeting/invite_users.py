@@ -1,22 +1,33 @@
+import datetime as dt
+import logging
+
 import structlog
 from sqlmodel.ext.asyncio.session import AsyncSession
 from telegram import Update
 from telegram.ext import ConversationHandler, filters
 
-from mitup_bot import guards, views
+from mitup_bot import bot_links, guards, invite_link, views
+from mitup_bot.acquisition import INVITE_KIND
 from mitup_bot.callback_data import CallbackData
 from mitup_bot.custom_context import ContextId
 from mitup_bot.db import racy_flush, with_session
+from mitup_bot.exceptions import UserPendingDeletion
 from mitup_bot.handlers import HandlersRegistry
+from mitup_bot.handlers.personal_filters import StartPayloadFilter
+from mitup_bot.handlers.registration_process.utils import get_or_create_onboarding_user
+from mitup_bot.handlers.start_payload import parse_start_payload
 from mitup_bot.mitup_types import TMitupContext
 from mitup_bot.models import Meetup, User
 from mitup_bot.models.joined_users import JOINED_USERS_UNIQUE_CONSTRAINT
 from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring.metric_keys import Feature, MetricKey
+from mitup_bot.translations import locale_for_language_code
 from mitup_bot.utils import MeetingInviteMessages, MeetingJoinMessages
 from mitup_bot.utils import callbacks as cb
+from mitup_bot.utils.messages import MessageBase
+from mitup_bot.views import MitupView
 from mitup_bot.views import meeting as meeting_views
-from mitup_bot.views.factory import confirmation_view, main_menu_view
+from mitup_bot.views.factory import confirmation_view, landing_view, setup_offer_view
 from mitup_bot.views.meeting_text import title_content
 
 from .enums import ConversationInviteState, MeetingHandlerId
@@ -24,33 +35,7 @@ from .enums import ConversationInviteState, MeetingHandlerId
 log = structlog.get_logger(__name__)
 
 
-async def handle_invite_from_external_chat(
-    update: Update,
-    context: TMitupContext,
-    user: User,
-    meeting_id: int,
-):
-    """
-    Handle the case where a user clicks on an invite link from an external chat.
-    Send an alerto to continue the conversation in the bot chat and send a message there.
-    """
-    await send_request_for_invite_name(context, user, meeting_id)
-    await context.api.answer_callback_query(
-        update, text=MeetingInviteMessages.GO_PRIVATE.text(lang=user.lang), show_alert=True
-    )
-
-
-async def send_request_for_invite_name(context: TMitupContext, user: User, meeting_id: int):
-    """
-    Send a message to the user asking for their name to complete the invite process.
-    """
-    view = views.factory.request_information_with_cancel_view(
-        views.RenderContext(lang=user.lang),
-        message=MeetingInviteMessages.PROMPT.rich(lang=user.lang),
-        callback_data=cb.CANCEL_INVITE_USER.with_id(meeting_id),
-    )
-
-    await context.api.send_message_to_user(user=user, view=view)
+INVITE_LINK_EVENT = "Invite link handled"
 
 
 def invitations_open(meeting: Meetup) -> bool:
@@ -58,31 +43,86 @@ def invitations_open(meeting: Meetup) -> bool:
     return meeting.join_allowed() and meeting.allow_invitation
 
 
-async def ensure_invitations_open(context: TMitupContext, user: User, meeting: Meetup, step: str) -> bool:
-    """Report whether `meeting` still takes guests, alerting the caller with the reason when it does not.
+def invitations_closed_message(
+    meeting: Meetup, step: str, user_db_id: int | None, *, conversation_state_cleared: bool = True
+) -> MeetingInviteMessages | None:
+    """Explain why `meeting` takes no guests, logging the block, or None while it still takes them.
 
     The two business rules are the flow's own, not a matter of access: whoever got this far may act on
-    the meeting, and what stops them is the meeting being full or its guest list being closed. A
-    rejection ends the flow, so the conversation state goes with it.
-
-    The caller only ever sees an alert, and the same alert can arrive at three different points in
-    the flow, so `step` says which one this was.
+    the meeting, and what stops them is the meeting being full or its guest list being closed. The
+    same block can happen at several points in the flow, so `step` says which one this was.
     """
     if invitations_open(meeting):
-        return True
+        return None
 
     invitations_disabled = meeting.join_allowed()
-    message = MeetingInviteMessages.INVITES_DISABLED if invitations_disabled else MeetingInviteMessages.MEETING_FULL
     log.info(
         "Meeting invitation blocked",
-        user_id=user.db_id,
+        user_id=user_db_id,
         reason="invitations_disabled" if invitations_disabled else "meeting_full",
         step=step,
-        conversation_state_cleared=True,
+        conversation_state_cleared=conversation_state_cleared,
     )
-    await context.api.answer_callback_query(context.get_update(), text=message.text(lang=user.lang), show_alert=True)
+    return MeetingInviteMessages.INVITES_DISABLED if invitations_disabled else MeetingInviteMessages.MEETING_FULL
+
+
+async def enter_name_step(context: TMitupContext, user: User, meeting_id: int) -> ConversationInviteState:
+    """Ask the caller, in their private chat, for the name of the person to add."""
+    view = views.factory.request_information_with_cancel_view(
+        views.RenderContext(lang=user.lang),
+        message=MeetingInviteMessages.PROMPT.rich(lang=user.lang),
+        callback_data=cb.CANCEL_INVITE_USER.with_id(meeting_id),
+    )
+    await context.api.send_message_to_user(user=user, view=view)
+    context.store_meeting_id(ContextId.INVITE_USERS, meeting_id)
+    return ConversationInviteState.NAME
+
+
+async def end_invitation(
+    session: AsyncSession, update: Update, context: TMitupContext, user: User, reason: MessageBase
+) -> int:
+    """End the invite on one screen carrying *reason*: the main menu for a member, the way into setup for
+    anyone not onboarded yet. A tap has its screen replaced and a message gets a new one."""
     context.clean_user_data([ContextId.INVITE_USERS])
-    return False
+    view = landing_view(
+        guards.render_context(user, update, context),
+        onboarded=user.status is UserStatus.MEMBER,
+        message=reason.rich(lang=user.lang),
+        counts=await user.meeting_counts(session),
+    )
+    if update.callback_query is not None:
+        await context.api.edit_message(update, view)
+    else:
+        await context.api.send_message_to_user(user, view)
+    return ConversationHandler.END
+
+
+async def answer_with_invite_link(session: AsyncSession, update: Update, context: TMitupContext, meeting_id: int):
+    """Answer a tap on a card outside the bot's chat with a deep link into it, signed for the tapper and
+    this meeting, whose `/start` opens the invite there. No conversation state changes, so an invite
+    already open in the bot's chat survives.
+
+    Whoever holds the card may invite, with an account or without one, so the tapper resolves
+    optionally.
+    """
+    tapper = guards.callback_query(update).from_user
+    caller = await User.by_tg_user_id(session, tapper.id)
+    if caller is not None and caller.status is UserStatus.DELETION_REQUESTED:
+        caller = None
+    caller_db_id = caller.db_id if caller is not None else None
+
+    meeting = await guards.shared_meeting(
+        session, caller, meeting_id, "invite users to a meeting", update, allow_anonymous=True
+    )
+    closed_message = invitations_closed_message(meeting, "entry", caller_db_id, conversation_state_cleared=False)
+    if closed_message is not None:
+        lang = caller.lang if caller is not None else locale_for_language_code(tapper.language_code)
+        await context.api.answer_callback_query(update, text=closed_message.text(lang=lang), show_alert=True)
+        return
+
+    payload = invite_link.mint_invite_payload(context.bot_config.token, tapper.id, meeting_id, dt.datetime.now(dt.UTC))
+    await context.api.answer_callback_query(update, url=bot_links.start_link(payload))
+    log.info(INVITE_LINK_EVENT, user_id=caller_db_id, outcome="link_handed_out")
 
 
 @HandlersRegistry.register_callback_query(
@@ -91,38 +131,76 @@ async def ensure_invitations_open(context: TMitupContext, user: User, meeting: M
 @with_session
 async def callback_query_invite_users(
     session: AsyncSession, update: Update, context: TMitupContext
-) -> ConversationInviteState | int:
-    # This action can be called by unsubscribed users
+) -> ConversationInviteState | int | None:
     callback_data = guards.valid_callback_data(cb.INVITE.parse(context.match), MeetingHandlerId.INVITE_USERS_CALLBACK)
     meeting_id = callback_data.id
 
-    user = await guards.user_registered(update, session, context, MeetingInviteMessages.OPEN_CHAT)
-    if user is None:
-        return ConversationHandler.END
+    if not guards.in_bot_chat(update):
+        return await answer_with_invite_link(session, update, context, meeting_id)
+
+    user = await guards.current_user(update, session)
 
     # Cleared before the guard so a rejection cannot leave a previous attempt's meeting id behind for
     # the steps below; the ids this attempt needs are stored further down.
     context.clean_user_data([ContextId.INVITE_USERS])
 
-    # The entry point is a tap on a shared card, so the id is client-supplied and the guard decides
-    # both that the meeting is there and that the tapped message gives the caller a claim on it.
+    # The id is client-supplied, so the guard decides both that the meeting is there and that the
+    # tapped message gives the caller a claim on it.
     meeting = await guards.shared_meeting(session, user, meeting_id, "invite users to a meeting", update)
-    if not await ensure_invitations_open(context, user, meeting, step="entry"):
+    if (closed_message := invitations_closed_message(meeting, "entry", user.db_id)) is not None:
+        await context.api.answer_callback_query(update, text=closed_message.text(lang=user.lang), show_alert=True)
         return ConversationHandler.END
 
-    if update.effective_chat is None:
-        # We are not in a private chat with the bot
-        await handle_invite_from_external_chat(update, context, user, meeting_id)
-    else:
-        await send_request_for_invite_name(context, user, meeting_id)
+    return await enter_name_step(context, user, meeting_id)
 
-    # Keep track of the meeting id to follow up the conversation
-    context.store_meeting_id(ContextId.INVITE_USERS, meeting_id)
-    context.store_on_exit(
-        ContextId.INVITE_USERS, MeetingInviteMessages.ON_EXIT, cb.CANCEL_INVITE_USER.with_id(meeting_id), lang=user.lang
+
+@HandlersRegistry.register_command(
+    MeetingHandlerId.INVITE_USERS_START_LINK,
+    command="start",
+    filters=StartPayloadFilter(INVITE_KIND),
+    bindable=False,
+)
+@with_session
+async def command_start_invite_link(
+    session: AsyncSession, update: Update, context: TMitupContext
+) -> ConversationInviteState | int:
+    if (user := await guards.member_user(update, session)) is None:
+        # The invite comes before setup: a newcomer gets the row onboarding would create, unfinished.
+        user, _ = await get_or_create_onboarding_user(session, update, INVITE_KIND)
+        if user.status is UserStatus.DELETION_REQUESTED:
+            raise UserPendingDeletion(user.tg_user_id, user.lang)
+    context.clean_user_data([ContextId.INVITE_USERS])
+
+    payload = parse_start_payload(context.args)
+    verdict = invite_link.verify_invite_token(
+        context.bot_config.token,
+        user.tg_user_id,
+        payload.token if payload is not None else None,
+        dt.datetime.now(dt.UTC),
     )
+    if isinstance(verdict, invite_link.InviteLinkRefusal):
+        # An expired link is the ordinary end of one; any other refusal is a link never valid for this user.
+        level = logging.INFO if verdict is invite_link.InviteLinkRefusal.EXPIRED else logging.WARNING
+        log.log(
+            level,
+            INVITE_LINK_EVENT,
+            user_id=user.db_id,
+            status=user.status.value,
+            outcome="refused",
+            reason=verdict.value,
+        )
+        return await end_invitation(session, update, context, user, MeetingInviteMessages.LINK_NOT_VALID)
 
-    return ConversationInviteState.NAME
+    # The link stands in for the card tap that minted it, which `guards.shared_meeting` authorized, so
+    # only the meeting's own state is checked again.
+    meeting = await guards.conversation_meeting(
+        session, user, verdict, "invite users to a meeting", flow_context=MeetingInviteMessages.FLOW_CONTEXT
+    )
+    if (closed_message := invitations_closed_message(meeting, "start_link", user.db_id)) is not None:
+        return await end_invitation(session, update, context, user, closed_message)
+
+    log.info(INVITE_LINK_EVENT, user_id=user.db_id, status=user.status.value, outcome="name_prompted")
+    return await enter_name_step(context, user, meeting.db_id)
 
 
 async def abort_invitation(
@@ -132,10 +210,10 @@ async def abort_invitation(
     handler_id: MeetingHandlerId,
     callback_data: CallbackData,
 ) -> int:
-    """Abort the invite flow, returning meeting owners to their meeting and everyone else to the main menu.
+    """Abort the invite flow, returning meeting owners to their meeting and ending it for everyone else.
 
     Owners are only returned to their meeting while it still allows invitations; when it is gone,
-    full, or no longer accepting invitations they fall back to the main menu like everyone else.
+    full, or no longer accepting invitations it ends for them like for everyone else.
 
     ``callback_data`` is the callback-data class each registration is bound to, so parsing stays in
     sync with the registration even if a call site switches to a different class.
@@ -143,36 +221,35 @@ async def abort_invitation(
     # load_collections: the owner branch below is decided with `user.own_meeting`.
     user = await guards.current_user(update, session, load_collections=True)
 
-    # Clean the stored data related to the conversation
-    context.clean_user_data([ContextId.INVITE_USERS])
-
-    message = MeetingInviteMessages.CANCELED.rich(lang=user.lang)
-
     meeting_id = guards.valid_callback_data(callback_data.parse(context.match), handler_id).id
     # An optional lookup, not an access check: it only picks the screen the cancellation lands on, and
     # the owner branch below re-decides ownership. A meeting that is gone simply falls to the menu.
     meeting = await Meetup.by_id(session, meeting_id, include_inactive=False)
 
-    returns_to_meeting = meeting is not None and invitations_open(meeting) and user.own_meeting(meeting_id)
-    if returns_to_meeting:
-        assert meeting is not None, "returns_to_meeting is only True once the lookup resolved"
-        view = meeting_views.view_for(meeting, user).with_context(message=message)
-    else:
-        view = main_menu_view(
-            guards.render_context(user, update, context), message=message, counts=await user.meeting_counts(session)
-        )
+    returns_to_meeting = (
+        user.status is UserStatus.MEMBER
+        and meeting is not None
+        and invitations_open(meeting)
+        and user.own_meeting(meeting_id) is not None
+    )
 
     # No guard resolved this meeting — the lookup only picks a screen — so the id is named here.
     log.info(
         "Meeting invitation aborted",
         meeting_id=meeting_id,
         user_id=user.db_id,
-        destination="meeting_view" if returns_to_meeting else "main_menu",
+        status=user.status.value,
+        destination="meeting_view" if returns_to_meeting else "invitation_ended",
         reason="owner_returns_to_meeting" if returns_to_meeting else "meeting_unavailable_or_not_owner",
         conversation_state_cleared=True,
     )
+    if not returns_to_meeting:
+        return await end_invitation(session, update, context, user, MeetingInviteMessages.CANCELED)
 
-    await context.api.edit_message(update, view)
+    assert meeting is not None, "returns_to_meeting is only True once the lookup resolved"
+    context.clean_user_data([ContextId.INVITE_USERS])
+    message = MeetingInviteMessages.CANCELED.rich(lang=user.lang)
+    await context.api.edit_message(update, meeting_views.view_for(meeting, user).with_context(message=message))
     return ConversationHandler.END
 
 
@@ -215,15 +292,8 @@ async def invite_users_name_message_handler(
             "invite users to a meeting",
             flow_context=MeetingInviteMessages.FLOW_CONTEXT,
         )
-        if not await ensure_invitations_open(context, user, meeting, step="name"):
-            # The alert says why; the user cannot continue mid conversation, so go back to the main menu
-            await context.api.edit_message(
-                update=update,
-                view=main_menu_view(
-                    guards.render_context(user, update, context), counts=await user.meeting_counts(session)
-                ),
-            )
-            return ConversationHandler.END
+        if (closed_message := invitations_closed_message(meeting, "name", user.db_id)) is not None:
+            return await end_invitation(session, update, context, user, closed_message)
 
         context.store_text(ContextId.INVITE_USERS, invited_user_name)
         message = MeetingInviteMessages.CONFIRMATION.rich(
@@ -239,6 +309,25 @@ async def invite_users_name_message_handler(
 
         await context.api.send_message_to_user(user, view)
         return ConversationInviteState.CONFIRMATION
+
+
+def confirmed_invitation_screen(
+    meeting: Meetup, user: User, guest_name: str, *, waiting_list: bool, inviter_on_meeting: bool
+) -> tuple[str, MitupView]:
+    """The screen a confirmed invite ends on, with the name its confirmation line gives it."""
+    if user.status is not UserStatus.MEMBER:
+        recorded = meeting_views.invitation_recorded_content(meeting, user.lang, guest_name, waiting_list=waiting_list)
+        return "setup_offer", setup_offer_view(user.lang, recorded)
+
+    # Only the owner and the people on the meeting are left holding its card.
+    if inviter_on_meeting:
+        message = MeetingInviteMessages.SUCCESS.rich(
+            lang=user.lang, name=guest_name, meeting_title=title_content(meeting)
+        )
+        return "meeting_view", meeting_views.view_for(meeting, user).with_context(message=message)
+    return "invitation_recorded", meeting_views.invitation_recorded_view(
+        meeting, user.lang, guest_name, waiting_list=waiting_list
+    )
 
 
 @HandlersRegistry.register_callback_query(
@@ -258,9 +347,6 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
             # The confirm button carries a client-supplied meeting id, so it is only honoured while it
             # still names the meeting authorized when this conversation was entered. Without this the
             # conversation state of any meeting could be redirected onto an arbitrary one.
-            await context.api.answer_callback_query(
-                update, text=MeetingInviteMessages.MEETING_NOT_FOUND.text(lang=user.lang), show_alert=True
-            )
             # The counter this emits is a security series; without a line beside it there is no way
             # to tell which meeting was aimed at from which conversation. Neither id is trusted, and
             # no guard has run yet, so both are named here.
@@ -273,27 +359,19 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
                 step="confirm",
                 conversation_state_cleared=True,
             )
-            context.clean_user_data([ContextId.INVITE_USERS])
             context.emit_metric(MetricKey.UNAUTHORIZED_MEETING_CALLBACK, include_handler_properties=False)
-            return ConversationHandler.END
+            return await end_invitation(session, update, context, user, MeetingInviteMessages.MEETING_NOT_FOUND)
 
     with context.text(ContextId.INVITE_USERS, ensure_clean=True) as invited_user_name:
         # lock: the fullness check and the membership insert below must happen under the per-meeting
         # row lock. The earlier steps only pre-validate and must not hold it across the user's typing.
         meeting = await guards.conversation_meeting(session, user, meeting_id, "invite users to a meeting", lock=True)
-        if not await ensure_invitations_open(context, user, meeting, step="confirm"):
-            # The alert says why; the user cannot continue mid conversation, so go back to the main menu
-            await context.api.edit_message(
-                update=update,
-                view=main_menu_view(
-                    guards.render_context(user, update, context), counts=await user.meeting_counts(session)
-                ),
-            )
-            return ConversationHandler.END
+        if (closed_message := invitations_closed_message(meeting, "confirm", user.db_id)) is not None:
+            return await end_invitation(session, update, context, user, closed_message)
 
         inviter_on_meeting = meeting.is_owned_by(user) or meeting.has_participant(user.db_id)
 
-        # ensure_invitations_open validated join_allowed under the per-meeting row lock we still
+        # invitations_closed_message validated join_allowed under the per-meeting row lock we still
         # hold, so add_participant cannot come back empty here — a None from racy_flush can only
         # mean the uniqueness constraint rejected a duplicate membership.
         invited_user = User(first_name=invited_user_name, tg_user_id=-1, status=UserStatus.JOINED_ONLY)
@@ -313,37 +391,27 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
                 outcome="duplicate_race",
                 reason="unique_constraint_conflict",
             )
-            await context.api.answer_callback_query(
-                update,
-                text=MeetingJoinMessages.JOIN_ALREADY_JOINED.text(lang=user.lang),
-                show_alert=True,
-            )
-            context.clean_user_data([ContextId.INVITE_USERS])
-            return ConversationHandler.END
+            return await end_invitation(session, update, context, user, MeetingJoinMessages.JOIN_ALREADY_JOINED)
 
         # The birth record of a placeholder User (tg_user_id=-1) that the delete and kick-out paths
         # later destroy outright: without this line those rows have neither an origin nor an owner.
         # The name the inviter typed is theirs to keep, so only its length travels.
+        destination, view = confirmed_invitation_screen(
+            meeting,
+            user,
+            invited_user_name,
+            waiting_list=joined_link.is_waiting_list,
+            inviter_on_meeting=inviter_on_meeting,
+        )
         log.info(
             "Meeting invitation confirmed",
             inviter_user_id=user.db_id,
             invited_user_id=invited_user.id,
             invited_user_name_len=len(invited_user_name),
             is_waiting_list=joined_link.is_waiting_list,
-            destination="meeting_view" if inviter_on_meeting else "invitation_recorded",
+            destination=destination,
             outcome="membership_created",
         )
-
-        # Only the owner and the people on the meeting are left holding its card.
-        if inviter_on_meeting:
-            message = MeetingInviteMessages.SUCCESS.rich(
-                lang=user.lang, name=invited_user_name, meeting_title=title_content(meeting)
-            )
-            view = meeting_views.view_for(meeting, user).with_context(message=message)
-        else:
-            view = meeting_views.invitation_recorded_view(
-                meeting, user.lang, invited_user_name, waiting_list=joined_link.is_waiting_list
-            )
         await context.api.edit_message(update=update, view=view)
 
         # Clean the stored data related to the conversation
@@ -362,30 +430,9 @@ async def callback_query_decline_user_invitation(session: AsyncSession, update: 
     )
 
 
-@HandlersRegistry.register_callback_query(MeetingHandlerId.INVITE_USERS_FALLBACK, bindable=False)
-@with_session
-async def callback_query_fallback_invite_user(session: AsyncSession, update: Update, context: TMitupContext) -> int:
-    user = await guards.current_user(update, session)
-
-    # Clean the stored data related to the conversation
-    context.clean_user_data([ContextId.INVITE_USERS])
-
-    message = MeetingInviteMessages.ADD_FAILED_RETRY.rich(lang=user.lang)
-    view = main_menu_view(
-        guards.render_context(user, update, context), message=message, counts=await user.meeting_counts(session)
-    )
-
-    await context.api.send_message_to_user(user, view)
-
-    log.warning("Abandoned the invite flow", user_id=user.db_id, reason="fallback_invite_user_conversation")
-    context.put_feature_metric(Feature.INVITE_USERS, name=MetricKey.ERROR)
-
-    return ConversationHandler.END
-
-
 HandlersRegistry.register_conversation_handler(
     MeetingHandlerId.INVITE_USERS_CONVERSATION,
-    entry_points_handler_names=[MeetingHandlerId.INVITE_USERS_CALLBACK],
+    entry_points_handler_names=[MeetingHandlerId.INVITE_USERS_CALLBACK, MeetingHandlerId.INVITE_USERS_START_LINK],
     states={
         ConversationInviteState.NAME: [
             MeetingHandlerId.INVITE_USERS_NAME_MESSAGE,
@@ -396,6 +443,6 @@ HandlersRegistry.register_conversation_handler(
             MeetingHandlerId.INVITE_USERS_DECLINE_CALLBACK,
         ],
     },
-    fallbacks=[MeetingHandlerId.INVITE_USERS_FALLBACK],
+    fallbacks=[],
     per_chat=False,
 )
