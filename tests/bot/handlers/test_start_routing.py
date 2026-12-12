@@ -10,14 +10,15 @@ is exercised exactly as in production rather than handler-by-handler.
 
 import datetime as dt
 import logging
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
+from itertools import chain, repeat
 from typing import ClassVar, cast
 from unittest import mock
 
 import pytest
 from pydantic import SecretStr
 from sqlmodel import select
-from telegram import Update
+from telegram import Location, Update
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, ConversationHandler, ExtBot
 
@@ -437,6 +438,88 @@ async def test_main_menu_appears_only_after_the_timezone_is_answered(
     assert registration._conversations.get(CONVERSATION_KEY) is None
 
 
+# --- A handler that fails ahead of the default group ---
+
+
+class FirstSendFailsApi(MockApi):
+    def __init__(self):
+        super().__init__()
+        self.register_on_method("send_message", side_effect=chain([ConnectionError()], repeat(mock.DEFAULT)))
+
+
+def setup_error_view(lang: str) -> MitupView:
+    return setup_offer_view(lang, CommonMessages.UNEXPECTED_ERROR_ALERT.rich(lang=lang))
+
+
+@pytest.fixture
+def newcomer(mock_session: MockDbSession) -> User:
+    user = create_user(id=1, tg_user_id=DEFAULT_TG_USER_PARAMS["id"], status=UserStatus.ONBOARDING)
+    mock_session.add_user(user)
+    return user
+
+
+@pytest.mark.parametrize(
+    ("update", "refused_screen", "taps_answered"),
+    [
+        (
+            UpdateRequest(callback_query=cb.START_SETUP),
+            lambda user: RegistrationMessages.TIMEZONE_PROMPT.rich(first_name=user.first_name, lang=user.lang),
+            1,
+        ),
+        (
+            UpdateRequest(command="start", command_args=f"{PAIRING_DEEP_LINK_PREFIX}_code"),
+            lambda user: patreon_link_needs_setup_view(user.lang),
+            0,
+        ),
+    ],
+    indirect=["update"],
+    ids=["start_setup", "patreon_link"],
+)
+async def test_a_screen_that_cannot_be_sent_is_answered_once_with_the_error(
+    routing_app: Application,
+    update: Update,
+    newcomer: User,
+    monkeypatch: pytest.MonkeyPatch,
+    refused_screen: Callable[[User], MitupView | RichContent],
+    taps_answered: int,
+):
+    monkeypatch.setattr(RecordingContext, "api_type", FirstSendFailsApi)
+
+    api = await process_update(routing_app, update)
+
+    sent = [call.kwargs["view"] for call in api.call_args_list("send_message")]
+    assert sent == [refused_screen(newcomer), setup_error_view(newcomer.lang)]
+    api.assert_edit_message_not_called()
+    assert len(api.call_args_list("answer_callback_query")) == taps_answered
+    assert conversation_for(RegistrationProcessHandlerId.TIMEZONE_CONVERSATION)._conversations == {}
+
+
+@pytest.mark.parametrize(
+    ("lookup", "answer"),
+    [
+        ("get_timezone_by_address", UpdateRequest(message_text="Madrid")),
+        ("get_timezone_by_location", UpdateRequest(location=Location(longitude=-3.7, latitude=40.4))),
+    ],
+    ids=["text", "location"],
+)
+async def test_a_failed_timezone_answer_is_not_taken_by_a_meeting_being_created(
+    routing_app: Application, mock_session: MockDbSession, newcomer: User, lookup: str, answer: UpdateRequest
+):
+    await process_update(routing_app, create_update(UpdateRequest(command="start")))
+    await process_update(routing_app, create_update(UpdateRequest(callback_query=cb.CREATE_MEETING)))
+    create_meeting = conversation_for(MeetingHandlerId.CREATE_MEETING_CONVERSATION)
+    assert create_meeting._conversations.get(CONVERSATION_KEY) == ConversationMeetingState.TITLE
+    update = create_update(answer)
+
+    with mock.patch(f"mitup_bot.timezone_api.{lookup}", side_effect=ConnectionError):
+        api = await process_update(routing_app, update)
+
+    api.assert_send_message_called(update, setup_error_view(newcomer.lang))
+    assert conversation_for(RegistrationProcessHandlerId.TIMEZONE_CONVERSATION)._conversations == {}
+    assert create_meeting._conversations == {}
+    assert not [added for added in mock_session.objects_added if isinstance(added, Meetup)]
+
+
 # --- The invite deep link ---
 
 INVITE_MEETING_ID = 999
@@ -533,8 +616,7 @@ async def test_a_newcomer_invites_first_then_enters_setup_from_the_offer(
 async def test_starting_setup_after_blocking_the_bot_says_why_nothing_arrives(
     routing_app: Application, mock_session: MockDbSession, monkeypatch: pytest.MonkeyPatch
 ):
-    """The tap stays open until the prompt is sent, so the one answer Telegram takes carries the reason,
-    and the default group, which the update still reaches, adds no second one."""
+    """The tap stays open until the prompt is sent, so the one answer Telegram takes carries the reason."""
     monkeypatch.setattr(RecordingContext, "api_type", TelegramApi)
     bot = cast(mock.MagicMock, routing_app.bot)
     bot.do_api_request.side_effect = Forbidden("bot was blocked by the user")
@@ -777,24 +859,23 @@ async def test_a_refused_link_tells_someone_being_deleted_so_once(
     api.assert_send_message_not_called()
 
 
-async def test_a_refused_link_whose_answer_cannot_be_sent_still_leaves_the_open_flow(
+async def test_a_refused_link_whose_answer_fails_ends_the_open_flow_with_the_error(
     routing_app: Application,
     mock_session: MockDbSession,
     member: User,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ):
     await process_update(routing_app, create_update(UpdateRequest(callback_query=cb.CREATE_MEETING)))
-    with monkeypatch.context() as unreachable:
-        unreachable.setattr(MockApi, "send_message_to_user", mock.AsyncMock(side_effect=ConnectionError))
-        api = await process_update(routing_app, foreign_link_start())
+    start = foreign_link_start()
+    with monkeypatch.context() as first_send_fails:
+        first_send_fails.setattr(MockApi, "send_message_to_user", mock.AsyncMock(side_effect=ConnectionError))
+        api = await process_update(routing_app, start)
 
-    api.assert_send_message_not_called()
-    failure = log_record(caplog, "Failed to deliver the invite link refusal to the user")
-    assert (failure.levelno, failure.__dict__["reason"]) == (logging.WARNING, "invite_link_refusal_undeliverable")
+    error_notice = CommonMessages.UNEXPECTED_ERROR.rich(lang=member.lang)
+    api.assert_send_message_called(start, main_menu_view(RenderContext(lang=member.lang), message=error_notice))
 
     await process_update(routing_app, create_update(UpdateRequest(message_text="Board games night")))
-    assert [obj.title for obj in mock_session.objects_added if isinstance(obj, Meetup)] == ["Board games night"]
+    assert not [added for added in mock_session.objects_added if isinstance(added, Meetup)]
 
 
 async def test_canceling_an_invite_twice_keeps_the_way_into_setup(

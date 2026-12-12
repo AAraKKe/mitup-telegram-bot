@@ -277,7 +277,7 @@ async def test_an_unmatched_callback_closes_the_invocation_as_a_fault(
         UnhandledHandlerId.CALLBACK_QUERY_FALLBACK, "Callback", callback_query_fallback, Env.PROD
     )
 
-    with capture_logs(processors=[merge_contextvars]) as logs:
+    with capture_logs(processors=[merge_contextvars]) as logs, suppress(ApplicationHandlerStop):
         await wrapped(update, context)
     await context.flush_metrics()
 
@@ -941,7 +941,7 @@ async def test_all_handlers_emit_handler_metrics(app: StubMitupApp, update: Upda
 async def test_handled_error_ends_the_conversation(
     update: Update, app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient
 ):
-    """A callback whose exception the wrapper handles reports END, so no conversation stays live
+    """A callback whose exception the wrapper handles carries END to PTB, so no conversation stays live
     behind the screen the error handler leaves the user on.
 
     `mock_session` backs the language lookup the error handler makes while building that screen.
@@ -951,9 +951,10 @@ async def test_handled_error_ends_the_conversation(
     async def command_boom(update: Update, context: StubMitupContext):
         raise RuntimeError("something went wrong mid-flow")
 
-    result = await invoke(HandlerTestId.SOME_COMMAND, update, build_context(update, app, metrics=metrics_client))
+    with pytest.raises(ApplicationHandlerStop) as raised:
+        await invoke(HandlerTestId.SOME_COMMAND, update, build_context(update, app, metrics=metrics_client))
 
-    assert result == ConversationHandler.END
+    assert raised.value.state == ConversationHandler.END
     ClearableRegistry.clear()
 
 
@@ -1021,7 +1022,8 @@ async def test_every_classified_exit_lands_exactly_one_fault_sample(
             with broken, pytest.raises(ValueError, match="the error handler blew up"):
                 await invoke(HandlerTestId.SOME_COMMAND, update, context)
         else:
-            await invoke(HandlerTestId.SOME_COMMAND, update, context)
+            with suppress(ApplicationHandlerStop):
+                await invoke(HandlerTestId.SOME_COMMAND, update, context)
 
     metrics.assert_emitted(name=MetricKey.FAULT, value=expected_fault, times=1)
     if expected_fault:
@@ -1476,7 +1478,7 @@ async def test_a_handled_error_is_reported_as_an_error_exit(
         raise RuntimeError("boom")
 
     context = build_context(update, app)
-    with capture_logs() as logs:
+    with capture_logs() as logs, suppress(ApplicationHandlerStop):
         await invoke(HandlerTestId.SOME_COMMAND, update, context)
 
     exits = [entry for entry in logs if entry["event"] == "Leaving handler"]
@@ -1499,7 +1501,8 @@ async def test_the_invocation_reports_itself_to_the_update_trace(
     trace = UpdateTrace()
     token = UPDATE_TRACE.set(trace)
     try:
-        await invoke(HandlerTestId.SOME_COMMAND, update, build_context(update, app))
+        with suppress(ApplicationHandlerStop):
+            await invoke(HandlerTestId.SOME_COMMAND, update, build_context(update, app))
     finally:
         UPDATE_TRACE.reset(token)
 

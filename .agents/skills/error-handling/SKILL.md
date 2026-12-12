@@ -14,6 +14,7 @@ The bot uses a structured exception hierarchy combined with a centralized error 
 2. `callback_with_metrics()` in the registry catches it and calls `error_handler.handler()`.
 3. The error handler decides whether to suppress, handle specially, or classify the invocation as a genuine fault, and returns that classification as a `FaultOutcome`.
 4. `callback_with_metrics()` emits the invocation's one `FAULT` sample from that outcome and flushes, in its `finally` — see the exactly-once rule in the `monitoring` skill.
+5. `callback_with_metrics()` raises `ApplicationHandlerStop`, so no later handler group answers the update again. It carries `ConversationHandler.END` in the caller's own chat with the bot, which ends the conversation the handler belongs to, and `None` anywhere else, which leaves it open.
 
 Errors are **not** routed through PTB's built-in error handler — they are caught directly in the registry wrapper so that the handler's metrics context (dimensions, properties) is preserved.
 
@@ -273,7 +274,7 @@ For all other (unexpected) errors:
 1. One dimensionless `FAULT` metric is emitted for aggregate monitoring, carrying the exception's qualified class name in an `error_type` EMF property
 2. One `log.error` line carries the traceback, the `error_type`, the trigger that produced it (`fault_fields_from_update`, as `update_payload`) and — when the failure happened inside a write-mode critical section — the `phase`/`committed` pair from `db.current_write_state()`, under the handler's bound contextvars
 3. In `DEV` mode, the exception is logged with Rich formatting
-4. `notify_guard_error` answers the caller: the main menu with `CommonMessages.UNEXPECTED_ERROR` in the bot chat, `answer_outside_bot_chat()` anywhere else
+4. `notify_guard_error` answers the caller: the main menu with `CommonMessages.UNEXPECTED_ERROR` in the bot chat, which also ends every open default-group conversation, `answer_outside_bot_chat()` anywhere else
 
 `phase`/`committed` are what separate "the user's action failed" from "it landed and the render is stale": `begin_write` marks `BODY` on entry and `POST_COMMIT_FAN_OUT` once the transaction has committed, and leaves the mark behind when the section exits through an exception so the error handler can still read it. A read-only handler is in no critical section and its fault line carries neither field.
 

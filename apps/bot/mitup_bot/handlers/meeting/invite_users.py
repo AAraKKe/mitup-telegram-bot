@@ -256,8 +256,6 @@ async def refuse_invite_link(
 async def command_check_invite_link(update: Update, context: TMitupContext):
     """Pass on the meeting the link opens, or refuse the link and claim its `/start`, so no open flow
     takes it or ends on it.
-
-    The refusal is best-effort: an error leaving this handler would let the `/start` through.
     """
     tg_user = update.effective_user
     assert tg_user is not None, "a private chat command always has a sender"
@@ -272,14 +270,7 @@ async def command_check_invite_link(update: Update, context: TMitupContext):
         context.verified_invite_meeting_id = verdict
         return
 
-    try:
-        await refuse_invite_link(update, context, verdict)
-    except Exception:
-        log.warning(
-            "Failed to deliver the invite link refusal to the user",
-            exc_info=True,
-            reason="invite_link_refusal_undeliverable",
-        )
+    await refuse_invite_link(update, context, verdict)
     raise ApplicationHandlerStop
 
 

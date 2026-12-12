@@ -504,6 +504,8 @@ async def send_guard_notification(context: TMitupContext, update: Update, messag
     if update.callback_query is not None:
         await answer_tap_silently(context, update)
     await context.api.send_message(update=update, view=view)
+    # The notice says the person left what they were doing, so no open flow may take their next message.
+    context.end_conversations()
 
 
 async def notify_guard_error(context: TMitupContext, message: CommonMessages = CommonMessages.UNEXPECTED_ERROR):

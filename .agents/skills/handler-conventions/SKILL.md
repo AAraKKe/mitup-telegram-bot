@@ -96,7 +96,7 @@ Handlers accept PTB `BaseFilter` instances to narrow which updates they process.
 
 ### DB-dependent routing (`/start`)
 
-`/start` routing is the reference pattern: the re-onboarding conversation binds in `REGISTRATION_HANDLERS_GROUP` (-1, processed before group 0). Its entry checks `guards.member_user` — members fall through silently (plain `return ConversationHandler.END`) to the group-0 `/start` handler, while onboarding handlers claim their updates by raising `ApplicationHandlerStop(next_state)` (via the `claim_update` decorator in `registration_process/utils.py`, applied OUTSIDE `with_session` so the transaction commits before the raise). `callback_with_metrics` re-raises `ApplicationHandlerStop` so PTB stops the remaining groups and applies the carried state.
+`/start` routing is the reference pattern: the re-onboarding conversation binds in `REGISTRATION_HANDLERS_GROUP` (-1, processed before group 0). Its entry checks `guards.member_user` — members fall through silently (plain `return ConversationHandler.END`) to the group-0 `/start` handler, while onboarding handlers claim their updates by raising `ApplicationHandlerStop(next_state)` (via the `claim_update` decorator in `registration_process/utils.py`, applied OUTSIDE `with_session` so the transaction commits before the raise). `callback_with_metrics` re-raises `ApplicationHandlerStop` so PTB stops the remaining groups and applies the carried state. A handler that fails needs no claim of its own: a handled error stops the remaining handler groups (see the `error-handling` skill), so never catch an exception only to keep it from the next group.
 
 ## Handler structure
 

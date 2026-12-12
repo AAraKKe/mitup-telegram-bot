@@ -196,6 +196,8 @@ def callback_with_metrics(
                 # no flow may stay live behind it. One in any other chat is answered there, and `None`
                 # keeps the flow open in the bot's chat as it is.
                 return_value = ConversationHandler.END if guards.in_bot_chat(update) else None
+                # The error handler has dealt with the update; a later handler group would answer it again.
+                raise ApplicationHandlerStop(return_value) from e
             finally:
                 # Exactly one dimensionless FAULT per invocation, whichever way the callback left —
                 # the handler identity rides as an EMF property, not a dimension. The fault-rate
@@ -317,7 +319,7 @@ class SoleConversationHandler(ConversationHandler[MitupContext]):
     async def handle_update(
         self, update: Update, application: Application, check_result: Any, context: MitupContext
     ) -> object | None:
-        # Onboarding claims its updates with ApplicationHandlerStop, raised after PTB applied the state.
+        # A claimed update and a handled error leave as ApplicationHandlerStop, raised after PTB applied the state.
         try:
             return await super().handle_update(update, application, check_result, context)
         finally:

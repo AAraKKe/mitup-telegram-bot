@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from contextlib import suppress
 from unittest import mock
 
 import pytest
@@ -15,6 +16,7 @@ from telegram import (
 )
 from telegram import User as TgUser
 from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
+from telegram.ext import ApplicationHandlerStop
 
 from mitup_bot import bot_links, db
 from mitup_bot.api_wrapper import PRIVATE_MESSAGE_REFUSED_EVENT
@@ -822,7 +824,8 @@ async def test_user_not_found_on_an_unguarded_surface_emits_one_fault_sample(
         raise UserNotFound(DEFAULT_USER_ID)
 
     wrapped = callback_with_metrics(MainMenuHandlerId.MAIN_MENU_CALLBACK, "Callback", unguarded_callback, Env.PROD)
-    await wrapped(context.telegram_update, context)
+    with suppress(ApplicationHandlerStop):
+        await wrapped(context.telegram_update, context)
 
     metrics.assert_emitted(name=MetricKey.FAULT, value=1, times=1, exception=UserNotFound)
     metrics.assert_not_emitted(name=MetricKey.FAULT, value=0)
