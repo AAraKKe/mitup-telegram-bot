@@ -6,7 +6,7 @@ from telegram import Update
 from mitup_bot.mitup_types import TMitupContext
 from mitup_bot.utils.messages import CommonMessages
 
-from .error_handler import stored_lang, unregistered_caller_lang
+from .error_handler import stored_or_client_lang
 
 log = structlog.get_logger(__name__)
 
@@ -32,7 +32,7 @@ async def answer_outside_private_chat(context: TMitupContext, update: Update):
     log.info(OUTSIDE_PRIVATE_CHAT_EVENT, reason=reason.value)
 
     try:
-        lang = await stored_lang(update) or unregistered_caller_lang(update)
+        lang = await stored_or_client_lang(update)
         await context.api.answer_callback_query(
             update=update,
             text=CommonMessages.PRIVATE_CHAT_ONLY_ALERT.text(lang=lang),

@@ -179,12 +179,11 @@ async def callback_edit_meeting_no_limit_participants(session: AsyncSession, upd
 )
 @with_session
 async def callback_cancel_edit_meeting_participants(session: AsyncSession, update: Update, context: TMitupContext):
-    context.clean_all_user_data(reason="participants_edit_cancelled")
-
     callback_data = guards.valid_callback_data(
         cb.CANCEL_EDIT_MEETING_PARTICIPANS.parse(context.match), EditMeetingHandlerId.PARTICIPANTS_CANCEL_CALLBACK
     )
     user = await guards.current_user(update, session)
+    context.clean_all_user_data(reason="participants_edit_cancelled")
     meeting = await guards.meeting(
         session,
         user,

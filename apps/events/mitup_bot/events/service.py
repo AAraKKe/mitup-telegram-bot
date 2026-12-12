@@ -431,6 +431,7 @@ def run_events(env: Env, intervals: IntervalsConfiguration, start_time: float):
         pool_size=config.db.pool_size,
         max_overflow=config.db.max_overflow,
         pool_timeout=config.db.pool_timeout,
+        network_timeout=config.db.network_timeout,
         pool_metrics_enabled=config.db.pool_metrics_enabled,
         engine_echo=config.db.engine_echo,
     )

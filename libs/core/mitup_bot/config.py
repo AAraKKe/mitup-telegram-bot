@@ -178,6 +178,10 @@ class DbConfig(BaseModel):
     pool_size: int = 5
     max_overflow: int = 10
     pool_timeout: int = 30
+    # Seconds without a sign of life before a connection to the database is given up, while opening it
+    # or using it. A slow query on a reachable database is not cut short. Telegram drops the answer to
+    # a tap after about a minute, so this has to stay far below that.
+    network_timeout: int = 5
     # Emit connection-pool metrics (in-use gauge, checkout wait time, pool-timeout counter) from
     # the process that owns this engine. Off by default so CLI tools and tests keep an
     # uninstrumented pool; the bot and events services enable it via env-var override.

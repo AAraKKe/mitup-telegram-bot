@@ -7,7 +7,7 @@ from mitup_bot.models.users import UserStatus
 from mitup_bot.utils.messages import CommonMessages
 from mitup_bot.views import RenderContext, factory
 
-from .error_handler import replace_tapped_screen, stored_caller, unregistered_caller_lang
+from .error_handler import answer_tap_silently, replace_tapped_screen, stored_caller, unregistered_caller_lang
 
 log = structlog.get_logger(__name__)
 
@@ -26,15 +26,16 @@ async def answer_stale_conversation_button(context: TMitupContext, update: Updat
     A second press of the button the flow handled last is only answered: its message already shows the outcome.
 
     Delivery is best-effort: the tapped message may be gone or no longer editable, and an
-    exception raised here would put the invocation on the fault path this answer exists to
-    keep it off.
+    exception raised by it would put the invocation on the fault path this answer exists to
+    keep it off. An account that cannot be read is a fault, and the error handler answers it.
     """
+    if context.repeats_last_flow_tap(guards.callback_query(update)):
+        await answer_tap_silently(context, update)
+        log.info(STALE_CONVERSATION_EVENT, outcome="outcome_screen_kept")
+        return
+
+    caller = await stored_caller(update)
     try:
-        if context.repeats_last_flow_tap(guards.callback_query(update)):
-            await context.api.answer_callback_query(update=update)
-            log.info(STALE_CONVERSATION_EVENT, outcome="outcome_screen_kept")
-            return
-        caller = await stored_caller(update)
         lang = caller.lang if caller is not None else unregistered_caller_lang(update)
         onboarded = caller is None or caller.status is UserStatus.MEMBER
         notice = CommonMessages.STALE_BUTTONS_NOTICE if onboarded else CommonMessages.STALE_BUTTONS_BEFORE_SETUP

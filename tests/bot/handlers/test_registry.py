@@ -6,6 +6,7 @@ from typing import Any, cast
 from unittest import mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlmodel.ext.asyncio.session import AsyncSession
 from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
@@ -39,6 +40,7 @@ from mitup_bot.handlers import HandlersRegistry
 from mitup_bot.handlers.edit_settings.enums import ConversationSettingsState
 from mitup_bot.handlers.inline_query.enums import InlineQueryId
 from mitup_bot.handlers.meeting.enums import MeetingHandlerId
+from mitup_bot.handlers.private_chat import answer_outside_private_chat
 from mitup_bot.handlers.registry import (
     HandlerWrapper,
     UnhandledHandlerId,
@@ -345,6 +347,8 @@ NON_LEGACY_PAYLOADS = [
     pytest.param(str(UNBOUND_CALLBACK.with_id(3)), id="current_format_bound_to_no_handler"),
 ]
 
+DATABASE_DOWN = OperationalError("SELECT 1", {}, Exception("connection refused"))
+
 WRAPPED_FALLBACK = callback_with_metrics(
     UnhandledHandlerId.CALLBACK_QUERY_FALLBACK, "Callback", callback_query_fallback, Env.PROD
 )
@@ -532,6 +536,18 @@ async def test_the_notice_falls_back_to_the_client_language_without_an_account(
     context.api.assert_edit_message_called(update, old_version_notice("es_ES"))
 
 
+async def test_the_notice_falls_back_to_the_client_language_while_the_database_is_down(
+    app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient
+):
+    mock_session.exec = mock.AsyncMock(side_effect=DATABASE_DOWN)
+    update = legacy_callback_update(LEGACY_MENU_BUTTON, language_code="es")
+    context = build_context(update, app, metrics=metrics_client)
+
+    await WRAPPED_FALLBACK(update, context)
+
+    context.api.assert_edit_message_called(update, old_version_notice("es_ES"))
+
+
 # ---------------------------------------------------------------------------
 # Buttons whose conversation has ended
 # ---------------------------------------------------------------------------
@@ -639,6 +655,24 @@ async def test_a_stale_notice_that_cannot_be_delivered_never_becomes_a_fault(
     assert failures[0]["reason"] == "stale_buttons_notice_undeliverable"
     assert [entry for entry in logs if entry["event"] == "Answered a stale conversation button"] == []
     metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
+
+
+async def test_a_stale_button_tapped_while_the_database_is_down_gets_the_error_alert(
+    app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient
+):
+    """The account picks the screen that replaces the prompt, so without it the prompt stays."""
+    mock_session.exec = mock.AsyncMock(side_effect=DATABASE_DOWN)
+    update = legacy_callback_update(STALE_CONVERSATION_BUTTON, language_code="es")
+    context = build_context(update, app, metrics=metrics_client)
+
+    with pytest.raises(ApplicationHandlerStop) as raised:
+        await WRAPPED_FALLBACK(update, context)
+
+    assert raised.value.state is None
+    context.api.assert_answer_callback_query_called(
+        update, text=CommonMessages.UNEXPECTED_ERROR_ALERT.text(lang="es_ES"), show_alert=True
+    )
+    context.api.assert_method_just_called("edit_message", times=0)
 
 
 async def test_the_stale_notice_replaces_the_prompt_when_the_tap_answer_is_refused(
@@ -847,6 +881,20 @@ async def test_a_callback_query_from_outside_the_private_chat_is_answered_with_t
     assert [entry for entry in logs if entry["event"] == "An error occurred while handling the update"] == []
     metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
     ClearableRegistry.clear()
+
+
+async def test_the_private_chat_alert_falls_back_to_the_client_language_while_the_database_is_down(
+    app: StubMitupApp, mock_session: MockDbSession
+):
+    mock_session.exec = mock.AsyncMock(side_effect=DATABASE_DOWN)
+    update = create_update(UpdateRequest(callback_query=PROBE_CALLBACK, language_code="es"), tg_chat=GROUP_CHAT)
+    context = build_context(update, app)
+
+    await answer_outside_private_chat(context, update)
+
+    context.api.assert_answer_callback_query_called(
+        update, text=CommonMessages.PRIVATE_CHAT_ONLY_ALERT.text(lang="es_ES"), show_alert=True
+    )
 
 
 async def test_an_opted_out_callback_query_runs_from_a_group(app: StubMitupApp):

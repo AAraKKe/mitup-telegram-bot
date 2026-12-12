@@ -28,6 +28,7 @@ from typing import ClassVar, cast
 from unittest import mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 from telegram import Chat, PhotoSize, Update
 from telegram import User as TgUser
@@ -52,6 +53,7 @@ from mitup_bot.handlers.supporter_grant.enums import ConversationGrantState, Gra
 from mitup_bot.models import JoinedUsers, MeetingCounts, Meetup, User
 from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring.metric_keys import Feature, MetricKey
+from mitup_bot.translations import locale_for_language_code
 from mitup_bot.utils import (
     CommonMessages,
     MeetingCreationMessages,
@@ -255,6 +257,77 @@ async def test_title_after_rejection_reaches_the_create_meeting_flow(
 
     assert_only_reply_is_the_created_meeting(mock_session, created_title, "Board games night", user_with_settings.lang)
     assert create_meeting._conversations.get(CONVERSATION_KEY) is None
+
+
+@pytest.mark.parametrize("failing_step", ["connection", "exec"], ids=["while_connecting", "on_a_dropped_connection"])
+async def test_an_answer_sent_while_the_database_is_down_can_be_sent_again(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_step: str,
+):
+    meeting = user_with_settings.meetups[0]
+    mock_session.add_object(user_with_settings, "tg_user_id")
+    mock_session.add_object(meeting)
+    await process(
+        routing_app, UpdateRequest(callback_query=cb.EDIT_MEETING_TITLE.with_id(meeting.db_id)), tg_chat, tg_user
+    )
+    title = UpdateRequest(message_text="A better title")
+
+    with monkeypatch.context() as outage:
+        unavailable = OperationalError("SELECT 1", {}, Exception("connection refused"))
+        outage.setattr(getattr(mock_session, failing_step), "side_effect", unavailable)
+        refused = await process(routing_app, title, tg_chat, tg_user)
+    await process(routing_app, title, tg_chat, tg_user)
+
+    client_lang = locale_for_language_code(tg_user.language_code)
+    assert views_sent_for(refused) == [CommonMessages.UNEXPECTED_ERROR_ALERT.rich(lang=client_lang)]
+    assert meeting.title == "A better title"
+
+
+@pytest.mark.parametrize(
+    "opener, cancel",
+    [
+        (cb.CREATE_MEETING, cb.CANCEL_CREATE_MEETING),
+        (cb.EDIT_MEETING_TITLE, cb.EDIT_MEETING_CANCEL),
+        (cb.EDIT_MEETING_MAX_PARTICIPANTS, cb.CANCEL_EDIT_MEETING_PARTICIPANS),
+        (cb.OPEN_END_EDITOR, cb.CANCEL_END_EDIT),
+    ],
+    ids=["create", "title", "participants", "end"],
+)
+async def test_a_cancel_pressed_while_the_database_is_down_can_be_pressed_again(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    monkeypatch: pytest.MonkeyPatch,
+    opener: CallbackData,
+    cancel: CallbackData,
+):
+    meeting = meeting_with_start_time(mock_session, user_with_settings)
+    await process(routing_app, UpdateRequest(callback_query=opener.with_id(meeting.db_id)), tg_chat, tg_user)
+    flows = live_conversations()
+    press = UpdateRequest(callback_query=cancel.with_id(meeting.db_id))
+
+    with monkeypatch.context() as outage:
+        unavailable = OperationalError("SELECT 1", {}, Exception("connection refused"))
+        outage.setattr(mock_session.exec, "side_effect", unavailable)
+        refused = await process(routing_app, press, tg_chat, tg_user)
+
+    assert views_sent_for(refused) == []
+    assert len(answers_given_to(refused)) == 1
+    assert len(flows) == 1
+    assert live_conversations() == flows
+
+    retried = await process(routing_app, press, tg_chat, tg_user)
+
+    [screen] = views_sent_for(retried)
+    assert screen.message != CommonMessages.STALE_CANCEL_ALERT.rich(lang=user_with_settings.lang)
+    assert live_conversations() == set()
 
 
 async def test_second_title_after_rejection_never_shows_the_context_lost_screen(
@@ -1071,7 +1144,7 @@ async def test_confirming_twice_adds_one_guest_and_keeps_the_confirmation(
 
     assert guests_of(meeting) == ["Ana"]
     assert views_sent_for(second) == []
-    assert answers_given_to(second) == [mock.call(update=second)]
+    assert answers_given_to(second) == [mock.call(update=second, text="", show_alert=False)]
     assert log_record(caplog, STALE_CONVERSATION_EVENT).__dict__["outcome"] == "outcome_screen_kept"
 
     # A screen opened later in the same message and gone dead is still reported as stale.
@@ -1112,7 +1185,7 @@ async def test_pressing_twice_the_button_that_ends_a_flow_keeps_its_result(
     assert mock_session.connection.await_count == connections
     closed = cast(MockApi, context_of(second).api).call_args_list("close_callback_query")
     [answer] = [*answers_given_to(second), *closed]
-    assert "text" not in answer.kwargs
+    assert not answer.kwargs.get("text")
 
 
 async def test_pressing_twice_a_button_that_moves_a_flow_on_keeps_the_next_question(

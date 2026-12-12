@@ -192,8 +192,9 @@ def callback_with_metrics(
                     raise
                 # An error in the bot's chat leaves the user on a screen that navigates elsewhere, so
                 # no flow may stay live behind it. One in any other chat is answered there, and `None`
-                # keeps the flow open in the bot's chat as it is.
-                return_value = ConversationHandler.END if guards.in_bot_chat(update) else None
+                # keeps the flow open in the bot's chat as it is, like an error answered on the spot there.
+                leaves_flow = guards.in_bot_chat(update) and not outcome.keeps_flow
+                return_value = ConversationHandler.END if leaves_flow else None
                 # The error handler has dealt with the update; a later handler group would answer it again.
                 raise ApplicationHandlerStop(return_value) from e
             finally:

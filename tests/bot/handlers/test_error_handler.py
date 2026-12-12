@@ -4,6 +4,8 @@ from contextlib import suppress
 from unittest import mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from structlog.testing import capture_logs
 from telegram import (
     CallbackQuery,
@@ -1776,6 +1778,112 @@ async def test_alert_outside_the_bot_chat_falls_back_to_the_client_language_when
     )
     warnings = [entry for entry in logs if entry["log_level"] == "warning"]
     assert [warning["reason"] for warning in warnings] == ["stored_lang_unreadable"]
+
+
+DATABASE_DOWN = OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+
+@pytest.fixture
+def account_lookup(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
+    """The account lookup, failing as it does while the database is down."""
+    lookup = mock.AsyncMock(side_effect=DATABASE_DOWN)
+    monkeypatch.setattr(error_handler, "stored_caller", lookup)
+    return lookup
+
+
+@pytest.mark.parametrize(
+    "error, error_type",
+    [
+        (DATABASE_DOWN, "sqlalchemy.exc.OperationalError"),
+        (PoolTimeoutError("QueuePool limit reached"), "sqlalchemy.exc.TimeoutError"),
+    ],
+    ids=["unreachable", "no_free_connection"],
+)
+@pytest.mark.parametrize("chat_type", [Chat.PRIVATE, Chat.GROUP])
+async def test_a_tap_while_the_database_is_down_gets_the_alert_without_asking_it_again(
+    chat_type: str, error: Exception, error_type: str, app: StubMitupApp, account_lookup: mock.AsyncMock
+):
+    update = create_update(
+        UpdateRequest(callback_query=True, language_code="es"), tg_chat=Chat(id=DEFAULT_CHAT_ID, type=chat_type)
+    )
+    context = build_context(update, app)
+
+    outcome = await error_handler.handler(context, error, Env.PROD)
+
+    context.api.assert_answer_callback_query_called(
+        update, text=CommonMessages.UNEXPECTED_ERROR_ALERT.text(lang="es"), show_alert=True
+    )
+    assert called_api_methods(context) == {"answer_callback_query"}
+    account_lookup.assert_not_awaited()
+    assert outcome == FaultOutcome(1, {"error_type": error_type}, keeps_flow=True)
+
+
+async def test_a_message_while_the_database_is_down_gets_a_plain_reply(
+    app: StubMitupApp, account_lookup: mock.AsyncMock
+):
+    update = create_update(UpdateRequest(message=True, language_code="es"))
+    context = build_context(update, app)
+
+    await error_handler.handler(context, DATABASE_DOWN, Env.PROD)
+
+    context.api.assert_send_message_called(update, CommonMessages.UNEXPECTED_ERROR_ALERT.rich(lang="es"))
+    assert called_api_methods(context) == {"send_message"}
+    account_lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "build_surface, answered_with",
+    [(build_callback_context, "answer_callback_query"), (build_message_context, "send_message")],
+    ids=["tap", "message"],
+)
+async def test_another_error_while_the_database_is_down_is_still_answered(
+    build_surface: Callable[[StubMitupApp], StubMitupContext],
+    answered_with: str,
+    app: StubMitupApp,
+    account_lookup: mock.AsyncMock,
+):
+    context = build_surface(app)
+
+    outcome = await error_handler.handler(context, TimedOut(), Env.PROD)
+
+    assert called_api_methods(context) == {answered_with}
+    assert outcome == TIMED_OUT_OUTCOME
+
+
+@pytest.mark.parametrize("build_surface, allowed_calls", SURFACES_OUTSIDE_THE_BOT_CHAT)
+async def test_the_database_being_down_leaves_every_other_chat_untouched(
+    build_surface: Callable[[StubMitupApp], StubMitupContext],
+    allowed_calls: set[str],
+    app: StubMitupApp,
+    account_lookup: mock.AsyncMock,
+):
+    context = build_surface(app)
+
+    await error_handler.handler(context, DATABASE_DOWN, Env.PROD)
+
+    assert called_api_methods(context) == allowed_calls
+
+
+@pytest.mark.parametrize(
+    "state, keeps_flow",
+    [
+        (db.WriteState(db.WritePhase.BODY, committed=False), True),
+        (db.WriteState(db.WritePhase.POST_COMMIT_FAN_OUT, committed=True), False),
+    ],
+    ids=["rolled_back", "landed"],
+)
+async def test_a_write_that_landed_before_the_database_went_down_ends_its_flow(
+    state: db.WriteState,
+    keeps_flow: bool,
+    app: StubMitupApp,
+    account_lookup: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(db, "current_write_state", lambda: state)
+
+    outcome = await error_handler.handler(build_callback_context(app), DATABASE_DOWN, Env.PROD)
+
+    assert outcome.keeps_flow is keeps_flow
 
 
 async def test_user_not_found_on_a_bot_chat_membership_change_faults_and_sends_nothing(

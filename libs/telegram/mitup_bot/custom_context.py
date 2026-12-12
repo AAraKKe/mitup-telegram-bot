@@ -9,7 +9,7 @@ import structlog
 from telegram import CallbackQuery, Update
 from telegram.ext import Application, CallbackContext, ConversationHandler, ExtBot
 
-from mitup_bot import card_refresh
+from mitup_bot import card_refresh, db
 from mitup_bot.api_wrapper import TelegramApi, TelegramApiWrapper
 from mitup_bot.callback_data import CallbackData
 from mitup_bot.config import BotConfig
@@ -285,8 +285,9 @@ class MitupContext(
 
         try:
             yield value
-        except Exception:
-            if ensure_clean:
+        except Exception as error:
+            # The person is told to try again when the database is unavailable, which needs this data.
+            if ensure_clean and not isinstance(error, db.UNAVAILABLE_ERRORS):
                 self.user_data.remove_context(context)
                 self.log.debug("User data context cleaned", context_id=context.value)
             raise

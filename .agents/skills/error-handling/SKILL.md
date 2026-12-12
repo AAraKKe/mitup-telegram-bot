@@ -14,7 +14,7 @@ The bot uses a structured exception hierarchy combined with a centralized error 
 2. `callback_with_metrics()` in the registry catches it and calls `error_handler.handler()`.
 3. The error handler decides whether to suppress, handle specially, or classify the invocation as a genuine fault, and returns that classification as a `FaultOutcome`.
 4. `callback_with_metrics()` emits the invocation's one `FAULT` sample from that outcome and flushes, in its `finally` — see the exactly-once rule in the `monitoring` skill.
-5. `callback_with_metrics()` raises `ApplicationHandlerStop`, so no later handler group answers the update again. It carries `ConversationHandler.END` in the caller's own chat with the bot, which ends the conversation the handler belongs to, and `None` anywhere else, which leaves it open.
+5. `callback_with_metrics()` raises `ApplicationHandlerStop`, so no later handler group answers the update again. It carries `ConversationHandler.END` in the caller's own chat with the bot, which ends the conversation the handler belongs to, and `None` anywhere else or when the outcome says `keeps_flow` (see [When the database is unavailable](#when-the-database-is-unavailable)), which leaves it open.
 
 Errors are **not** routed through PTB's built-in error handler — they are caught directly in the registry wrapper so that the handler's metrics context (dimensions, properties) is preserved.
 
@@ -41,8 +41,8 @@ still holding messages that bot sent, so the tap gets `CommonMessages.OLD_VERSIO
 | anywhere else (the old bot left cards in groups) | `answer_callback_query` alert; the message is left untouched |
 
 The language is the one on the caller's account row — most of them were migrated with one — via
-`stored_lang`, falling back to the client's `language_code` as `unregistered_caller_lang` normalizes
-it. The invocation closes as a completed one on `FAULT=0` and records one info line, `Answered a
+`stored_or_client_lang`, which falls back to the client's `language_code` as `unregistered_caller_lang`
+normalizes it. The invocation closes as a completed one on `FAULT=0` and records one info line, `Answered a
 legacy bot callback`, with no `callback_data` of its own: the wrapper's exit line already carries it.
 Delivery is best-effort like every render in `error_handler`.
 
@@ -157,7 +157,7 @@ Never add try/except blocks in handlers for any of these cases.
 The error handler writes a new message, or edits one into a screen of its own, only in the caller's
 own chat with the bot. `can_reply_in_bot_chat()` decides it: a message or a tap in a private chat. A
 membership change (`my_chat_member`, `chat_member`) in that chat carries no message to answer, so it
-does not count. Every update that fails the check is answered by `answer_outside_bot_chat()`:
+does not count. Every update that fails the check is answered by `answer_in_place()`:
 
 | Update | Answer |
 |---|---|
@@ -168,6 +168,25 @@ does not count. Every update that fails the check is answered by `answer_outside
 The generic fault answer (`notify_guard_error`, also used by the context-loss path), the missing-account
 notice and the pending-deletion notice all apply this rule. The `SharedMeetingError` answers are the one
 exception: they edit the tapped card itself, in whatever chat it sits in.
+
+### When the database is unavailable
+
+An error in `db.UNAVAILABLE_ERRORS` is a fault like any other, but it is answered without the database,
+whatever the chat: `answer_in_place()` sends `CommonMessages.UNEXPECTED_ERROR_ALERT` in the client's
+language, as an alert for a tap and as a reply for a message in the bot's own chat. There is no main menu,
+since every button on it would fail too.
+
+The person is told to try again, so the screen, the open flow (`FaultOutcome.keeps_flow`) and the data a
+`context.meeting_id()` or `context.text()` block was reading all stay. The exception is a write that already
+landed (`committed`): its flow ends, so it cannot run twice. A handler that clears data itself does it only
+after its first database read, usually `guards.current_user()`; cleared earlier, there is nothing left to
+try again with.
+
+Any other error raised during an outage gets the same answer once reading the account fails, but its flow
+ends like after any fault.
+
+Code that answers a tap best-effort must not swallow a failed account read: read the account outside the
+`try`, or take the language from `stored_or_client_lang()`. Otherwise the tap gets no answer at all.
 
 ### Inactive user handling
 
@@ -216,7 +235,7 @@ A callback query has its screen replaced by `CommonMessages.ACCOUNT_NOT_FOUND` w
 
 Every other surface serves an unregistered caller itself (joining registers them, attach-to-chat and the Invite tap serve them without an account) **before** any code that can raise `UserNotFound` runs. One reaching the error handler from a card tapped in a group, a card shared through inline mode, an inline query or a group message therefore means that path shipped unguarded. It falls through to the fault classification: `FAULT=1` carrying `error_type`, written to the single `log.error` site every fault shares. The `/start` notice would be wrong there regardless: the caller is not in the bot's chat, so the command they were told to send would land in the group.
 
-The caller is answered like any other fault outside the bot chat, by `answer_outside_bot_chat()`. The stored language went with the row, so the alert renders in the locale `unregistered_caller_lang()` maps the client's `language_code` onto, the same normalization registration uses.
+The caller is answered like any other fault outside the bot chat, by `answer_in_place()`. The stored language went with the row, so the alert renders in the locale `unregistered_caller_lang()` maps the client's `language_code` onto, the same normalization registration uses.
 
 Delivery is best-effort on both paths, as everywhere else in this module.
 
@@ -244,7 +263,7 @@ For the bot-chat rejections the reply shape comes from the update, not from the 
 A bot-chat rejection arriving from outside the bot chat (a group card, an inline card, an inline query, a
 group message) means that path reached the meeting without `guards.shared_meeting`. It is classified like
 an unguarded `UserNotFound`: `FAULT=1` with its `error_type` on the single fault line, no `Rejected meeting
-action` line, and the caller answered by `answer_outside_bot_chat()`.
+action` line, and the caller answered by `answer_in_place()`.
 
 `MeetingFinishedError` is answered with the finished banner (`MeetingDisplayMessages.FINISHED_BANNER`) in the caller's language, over the main-menu row.
 
@@ -274,7 +293,7 @@ For all other (unexpected) errors:
 1. One dimensionless `FAULT` metric is emitted for aggregate monitoring, carrying the exception's qualified class name in an `error_type` EMF property
 2. One `log.error` line carries the traceback, the `error_type`, the trigger that produced it (`fault_fields_from_update`, as `update_payload`) and — when the failure happened inside a write-mode critical section — the `phase`/`committed` pair from `db.current_write_state()`, under the handler's bound contextvars
 3. In `DEV` mode, the exception is logged with Rich formatting
-4. `notify_guard_error` answers the caller: the main menu with `CommonMessages.UNEXPECTED_ERROR` in the bot chat, which also ends every open default-group conversation, `answer_outside_bot_chat()` anywhere else
+4. `notify_guard_error` answers the caller: the main menu with `CommonMessages.UNEXPECTED_ERROR` in the bot chat, which also ends every open default-group conversation, `answer_in_place()` anywhere else or when the database is unavailable
 
 `phase`/`committed` are what separate "the user's action failed" from "it landed and the render is stale": `begin_write` marks `BODY` on entry and `POST_COMMIT_FAN_OUT` once the transaction has committed, and leaves the mark behind when the section exits through an exception so the error handler can still read it. A read-only handler is in no critical section and its fault line carries neither field.
 

@@ -3,6 +3,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from telegram import Chat, Location, Message, Update
 from telegram import User as TgUser
 from telegram.ext import Application
@@ -80,6 +81,17 @@ def test_context_manager_error_clean_user_data(context: StubMitupContext):
 
     # The context has been removed from the registry
     assert ContextId.EDIT_MEETING_LOCATION_NAME not in context.user_data.registry
+
+
+def test_an_unavailable_database_leaves_the_stored_data_for_the_next_try(context: StubMitupContext):
+    context.store_meeting_id(ContextId.EDIT_MEETING_LOCATION_NAME, 123)
+
+    with pytest.raises(OperationalError):
+        with context.meeting_id(ContextId.EDIT_MEETING_LOCATION_NAME):
+            raise OperationalError("SELECT 1", {}, Exception("connection reset"))
+
+    with context.meeting_id(ContextId.EDIT_MEETING_LOCATION_NAME) as meeting_id:
+        assert meeting_id == 123
 
 
 def test_context_manager_error_does_not_clean_data_if_requested(context: StubMitupContext):

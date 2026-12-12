@@ -141,6 +141,7 @@ class MitupRuntime:
             pool_size=config.pool_size,
             max_overflow=config.max_overflow,
             pool_timeout=config.pool_timeout,
+            network_timeout=config.network_timeout,
             pool_metrics_enabled=config.pool_metrics_enabled,
             engine_echo=config.engine_echo,
         )

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import URL, Engine, event
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine.interfaces import DBAPIConnection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry, PoolProxiedConnection, QueuePool
@@ -32,6 +32,12 @@ if TYPE_CHECKING:  # pragma: no cover
     from mitup_bot.protocols import ContextOrBotAdapter
 
 log = structlog.get_logger(__name__)
+
+UNAVAILABLE_ERRORS = (OperationalError, PoolTimeoutError)
+"""What a transaction raises when the database cannot be reached or cannot run it right now.
+
+Nothing is wrong with what was asked, so the same action can work when it is tried again.
+"""
 
 
 class WritePhase(StrEnum):
@@ -182,6 +188,15 @@ def configure_db(db_config: DbConfig, skip_if_initialized: bool = False, metrics
         pool_size=db_config.pool_size,
         max_overflow=db_config.max_overflow,
         pool_timeout=db_config.pool_timeout,
+        connect_args={
+            "connect_timeout": db_config.network_timeout,
+            # In milliseconds, unlike the others.
+            "tcp_user_timeout": db_config.network_timeout * 1000,
+            # Probes find out that the database is gone while a query waits for its result.
+            "keepalives_idle": db_config.network_timeout,
+            "keepalives_interval": 1,
+            "keepalives_count": db_config.network_timeout,
+        },
     )
     __pool_metrics = metrics_client
     if metrics_client is not None:

@@ -178,12 +178,11 @@ async def callback_query_reopen_end_editor(
 )
 @with_session
 async def callback_query_cancel_end_edit(session: AsyncSession, update: Update, context: TMitupContext) -> int:
-    context.clean_all_user_data(reason="end_edit_cancelled")
-
     callback_data = guards.valid_callback_data(
         cb.CANCEL_END_EDIT.parse(context.match), EditMeetingHandlerId.CANCEL_END_EDIT
     )
     user = await guards.current_user(update, session)
+    context.clean_all_user_data(reason="end_edit_cancelled")
 
     meeting = await guards.meeting(session, user, callback_data.id, "cancel_end_edit", context)
 

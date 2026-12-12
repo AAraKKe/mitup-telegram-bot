@@ -97,11 +97,13 @@ class FaultOutcome:
 
     `FAULT` has a single writer per invocation, so a classification made here travels back as a
     value instead of a second write to the series. `properties` carries whatever only this module
-    knows about the failure — the exception class on a genuine fault.
+    knows about the failure, such as the exception class on a genuine fault. `keeps_flow` says the caller
+    was left where they were and told to try again, so the flow they are in has to stay open.
     """
 
     value: float
     properties: dict[str, Any] | None = None
+    keeps_flow: bool = False
 
 
 # Every classification this module makes short of a genuine fault closes the interaction as a
@@ -298,19 +300,26 @@ def can_reply_in_bot_chat(update: Update) -> bool:
     return guards.in_bot_chat(update) and (update.callback_query is not None or update.effective_message is not None)
 
 
-async def answer_outside_bot_chat(context: TMitupContext, update: Update):
-    """Answer an error only where the caller alone sees it, leaving the chat the update came from untouched.
+async def answer_in_place(context: TMitupContext, update: Update, *, database_down: bool):
+    """Say that something went wrong and leave every screen, flow and chat as it is.
 
-    A tap gets the unexpected-error alert and an inline query gets no results, which clears its
-    spinner; any other update gets nothing.
+    A tap gets the unexpected-error alert, an inline query gets no results, which clears its spinner,
+    and a message in the bot's own chat gets the same text as a reply; any other update gets nothing.
+    `database_down` takes the client's language instead of waiting for the database once more.
     """
+    if update.inline_query is not None:
+        await context.api.answer_inline_query(update=update, results=[], cache_time=0)
+        return
+    if update.callback_query is None and not can_reply_in_bot_chat(update):
+        return
+
+    lang = unregistered_caller_lang(update) if database_down else await stored_or_client_lang(update)
     if update.callback_query is not None:
-        lang = await stored_or_client_lang(update)
         await context.api.answer_callback_query(
             update=update, text=CommonMessages.UNEXPECTED_ERROR_ALERT.text(lang=lang), show_alert=True
         )
-    elif update.inline_query is not None:
-        await context.api.answer_inline_query(update=update, results=[], cache_time=0)
+    else:
+        await context.api.send_message(update=update, view=CommonMessages.UNEXPECTED_ERROR_ALERT.rich(lang=lang))
 
 
 async def stored_or_client_lang(update: Update) -> str:
@@ -508,10 +517,18 @@ async def send_guard_notification(context: TMitupContext, update: Update, messag
     context.end_conversations()
 
 
-async def notify_guard_error(context: TMitupContext, message: CommonMessages = CommonMessages.UNEXPECTED_ERROR):
+async def notify_guard_error(
+    context: TMitupContext,
+    message: CommonMessages = CommonMessages.UNEXPECTED_ERROR,
+    *,
+    database_down: bool = False,
+):
     """Send the user back to the main menu with ``message`` in their own chat with the bot, or to the way
-    into setup when they have not set the bot up, and answer anywhere else through
-    `answer_outside_bot_chat`; never raises.
+    into setup when they have not set the bot up, and answer anywhere else through `answer_in_place`;
+    never raises.
+
+    Choosing that screen needs the account, so the bot's own chat is answered in place too when the
+    database cannot be read; `database_down` says the failure being answered already showed it.
 
     A failure here has no handler left above it and would reach ``process_update`` as a second,
     unhandled fault, so it is logged and swallowed.
@@ -521,10 +538,13 @@ async def notify_guard_error(context: TMitupContext, message: CommonMessages = C
         return
 
     try:
-        if can_reply_in_bot_chat(update):
+        if database_down or not can_reply_in_bot_chat(update):
+            await answer_in_place(context, update, database_down=database_down)
+            return
+        try:
             await send_guard_notification(context, update, message)
-        else:
-            await answer_outside_bot_chat(context, update)
+        except db.UNAVAILABLE_ERRORS:
+            await answer_in_place(context, update, database_down=True)
     except Exception:
         log.warning(
             "Failed to deliver the error notice to the user",
@@ -609,16 +629,20 @@ async def handler(context: TMitupContext, error: Exception, env: Env) -> FaultOu
     # correlation the EMF Fault record lacks. exc_info is passed explicitly rather than read from
     # the ambient exception state, which the awaits above may have replaced.
     update_payload = fault_fields_from_update(update) if update else None
+    write_state = db.current_write_state()
     log.error(
         "An error occurred while handling the update",
         exc_info=error,
         error_type=error_type,
         update_payload=update_payload,
-        **write_phase_fields(db.current_write_state()),
+        **write_phase_fields(write_state),
     )
 
     # A fault leaves the user stranded mid-action, so they are told; only their own chat with the bot
     # gets a new message.
-    await notify_guard_error(context)
+    database_down = isinstance(error, db.UNAVAILABLE_ERRORS)
+    await notify_guard_error(context, database_down=database_down)
 
-    return FaultOutcome(1, {"error_type": error_type})
+    # A write that landed must not run a second time, so its flow ends as it does after any other fault.
+    landed = write_state is not None and write_state.committed
+    return FaultOutcome(1, {"error_type": error_type}, keeps_flow=database_down and not landed)

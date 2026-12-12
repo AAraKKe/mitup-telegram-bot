@@ -17,11 +17,10 @@ from .enums import MainMenuHandlerId
 )
 @with_session
 async def callback_query_main_menu(session: AsyncSession, update: Update, context: TMitupContext):
-    context.clean_all_user_data(reason="main_menu_navigation")
-
     # The menu sizes its list chips with counting queries, never by traversing the
     # meetups/joined_links collections, so skip loading them.
     user = await guards.current_user(update, session)
+    context.clean_all_user_data(reason="main_menu_navigation")
     onboarded = user.status is UserStatus.MEMBER
     view = views.factory.landing_view(
         guards.render_context(user, update, context), onboarded=onboarded, counts=await user.meeting_counts(session)

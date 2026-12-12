@@ -9,7 +9,7 @@ from mitup_bot.utils import callbacks as cb
 from mitup_bot.utils.messages import ButtonMessages, CommonMessages
 from mitup_bot.views import MitupView
 
-from .error_handler import replace_tapped_screen, stored_lang, unregistered_caller_lang
+from .error_handler import replace_tapped_screen, stored_or_client_lang
 
 log = structlog.get_logger(__name__)
 
@@ -43,15 +43,6 @@ def is_legacy_callback_data(data: str | None) -> bool:
     )
 
 
-async def legacy_caller_lang(update: Update) -> str:
-    """The language to answer a legacy tap in.
-
-    The old bot's users were migrated with their accounts, so most of them still have a row carrying
-    the language they picked; the client tag is what is left for the few who do not.
-    """
-    return await stored_lang(update) or unregistered_caller_lang(update)
-
-
 def legacy_notice_view(lang: str) -> MitupView:
     """The screen that replaces a tapped legacy message.
 
@@ -74,7 +65,7 @@ async def deliver_legacy_notice(context: TMitupContext, update: Update):
     client; the replacement path answers with no text because the screen underneath carries the whole
     message.
     """
-    lang = await legacy_caller_lang(update)
+    lang = await stored_or_client_lang(update)
     if guards.in_bot_chat(update):
         await replace_tapped_screen(context, update, legacy_notice_view(lang))
         return

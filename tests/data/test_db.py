@@ -76,6 +76,13 @@ def test_db_initilization(db_config: DbConfig):
         pool_size=db_config.pool_size,
         max_overflow=db_config.max_overflow,
         pool_timeout=db_config.pool_timeout,
+        connect_args={
+            "connect_timeout": 5,
+            "tcp_user_timeout": 5000,
+            "keepalives_idle": 5,
+            "keepalives_interval": 1,
+            "keepalives_count": 5,
+        },
     )
 
 
@@ -98,6 +105,13 @@ def test_db_cannot_be_configured_twice(db_config: DbConfig):
         pool_size=db_config.pool_size,
         max_overflow=db_config.max_overflow,
         pool_timeout=db_config.pool_timeout,
+        connect_args={
+            "connect_timeout": 5,
+            "tcp_user_timeout": 5000,
+            "keepalives_idle": 5,
+            "keepalives_interval": 1,
+            "keepalives_count": 5,
+        },
     )
 
 
