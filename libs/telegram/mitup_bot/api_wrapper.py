@@ -633,21 +633,13 @@ def unreachable_caller_reason(error: Exception) -> UnreachableCallerReason | Non
 
 
 def log_telegram_failure(event: str, error: Exception, payload: dict[str, Any], **fields: Any):
-    """Log a failed Telegram call: a refused private chat and a tap too old to answer are warnings,
-    anything else an error.
+    """Log a failed Telegram call: a refused private chat is a warning, anything else an error.
 
     Group and channel ids are negative, and an inline message names no chat: a refusal from either
-    means the bot wrote somewhere it no longer belongs. Only a tap's answer carries `show_alert`, which
-    keeps an expired inline query an error.
+    means the bot wrote somewhere it no longer belongs.
     """
     chat_id = payload.get("chat_id")
-    reason: str | None = None
-    if chat_id is not None and chat_id > 0:
-        reason = unreachable_caller_reason(error)
-    elif (
-        "show_alert" in payload and isinstance(error, BadRequest) and QUERY_TOO_OLD_ERROR_PATTERN.search(error.message)
-    ):
-        reason = "callback_query_too_old"
+    reason = unreachable_caller_reason(error) if chat_id is not None and chat_id > 0 else None
     if reason is None:
         log.error(event, exc_info=error, error_type=qualified_type(error), payload=payload, **fields)
     else:
@@ -877,8 +869,9 @@ class TelegramApi:
     _outbox: ApiOutbox | None = None
     # Attached at construction by whoever builds an api for a handler; see the protocol.
     refresh_queue: RefreshQueue | None = None
-    # The tap Telegram last took an answer to. Only the first answer to a tap reaches the user.
-    _answered_query_id: str | None = None
+    # The tap Telegram last took an answer to, or last refused as too old. Another answer to it would
+    # never reach the user.
+    _closed_query_id: str | None = None
 
     def __init__(self):
         self._adapter: ContextOrBotAdapter | None = None
@@ -1379,7 +1372,8 @@ class TelegramApi:
         *,
         url: str | None = None,
     ):
-        """Acknowledge a tap, unless Telegram already took an answer to it.
+        """Acknowledge a tap, unless Telegram already took an answer to it. A tap too old to answer is
+        logged and raises nothing.
 
         Telegram opens a `url` from any bot only for a `t.me/<bot>?start=` link, and the url is never
         logged: it can carry a signed token.
@@ -1401,11 +1395,16 @@ class TelegramApi:
         )
 
     async def _answer_callback_query_now(self, query_id: str, text: str | None, show_alert: bool, url: str | None):
-        if query_id == self._answered_query_id:
-            log.info("Callback query answer skipped", reason="already_answered")
+        if query_id == self._closed_query_id:
+            log.info("Callback query answer skipped", reason="tap_already_closed")
             return
-        await self.adapter.bot.answer_callback_query(query_id, text=text, show_alert=show_alert, url=url)
-        self._answered_query_id = query_id
+        try:
+            await self.adapter.bot.answer_callback_query(query_id, text=text, show_alert=show_alert, url=url)
+        except BadRequest as error:
+            if not QUERY_TOO_OLD_ERROR_PATTERN.search(error.message):
+                raise
+            log.warning("Callback query answer refused", reason="callback_query_too_old")
+        self._closed_query_id = query_id
 
     def _render_meeting_message_edit(
         self,

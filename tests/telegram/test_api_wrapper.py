@@ -5,7 +5,6 @@ import logging
 import re
 import warnings
 from collections.abc import Awaitable, Callable
-from functools import partial
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1063,7 +1062,7 @@ async def test_answer_callback_query_with_a_url_sends_no_text(telegram_api: Tele
 
 async def test_a_failed_answer_never_logs_its_url(telegram_api: TelegramApi, bot: AsyncMock):
     update = MagicMock(spec=Update)
-    bot.answer_callback_query.side_effect = BadRequest("Query is too old")
+    bot.answer_callback_query.side_effect = BadRequest("Url_invalid")
 
     with capture_logs() as logs:
         with pytest.raises(BadRequest):
@@ -1071,6 +1070,7 @@ async def test_a_failed_answer_never_logs_its_url(telegram_api: TelegramApi, bot
 
     failure = next(entry for entry in logs if entry["event"] == "Telegram call failed")
     assert failure["payload"] == {"query_id": update.callback_query.id, "text_len": 0, "show_alert": False}
+    assert failure["log_level"] == "error"
     assert "secret" not in repr(logs)
 
 
@@ -1085,7 +1085,7 @@ async def test_a_tap_takes_one_answer(telegram_api: TelegramApi, bot: AsyncMock)
         await telegram_api.answer_callback_query(second_tap)
 
     assert [call.args[0] for call in bot.answer_callback_query.await_args_list] == ["first", "second"]
-    assert logs == [{"event": "Callback query answer skipped", "log_level": "info", "reason": "already_answered"}]
+    assert logs == [{"event": "Callback query answer skipped", "log_level": "info", "reason": "tap_already_closed"}]
 
 
 async def test_an_answer_telegram_refused_leaves_the_tap_open(telegram_api: TelegramApi, bot: AsyncMock):
@@ -1097,6 +1097,26 @@ async def test_an_answer_telegram_refused_leaves_the_tap_open(telegram_api: Tele
     await telegram_api.answer_callback_query(update, "Something went wrong", show_alert=True)
 
     assert bot.answer_callback_query.await_args.kwargs["text"] == "Something went wrong"
+
+
+QUERY_TOO_OLD = BadRequest("Query is too old and response timeout expired or query id is invalid")
+
+
+async def test_a_tap_too_old_to_answer_is_warned_about_and_not_answered_again(
+    telegram_api: TelegramApi, bot: AsyncMock
+):
+    update = MagicMock(spec=Update)
+    bot.answer_callback_query.side_effect = QUERY_TOO_OLD
+
+    with capture_logs() as logs:
+        await telegram_api.answer_callback_query(update, "You joined")
+        await telegram_api.answer_callback_query(update, "Something went wrong", show_alert=True)
+
+    bot.answer_callback_query.assert_awaited_once()
+    assert logs == [
+        {"event": "Callback query answer refused", "log_level": "warning", "reason": "callback_query_too_old"},
+        {"event": "Callback query answer skipped", "log_level": "info", "reason": "tap_already_closed"},
+    ]
 
 
 async def test_a_discarded_queued_answer_leaves_the_tap_open(telegram_api: TelegramApi, bot: AsyncMock):
@@ -2579,37 +2599,15 @@ async def test_a_refused_private_chat_is_a_warning_with_its_reason(
     assert "error_type" not in failure
 
 
-QUERY_TOO_OLD = BadRequest("Query is too old and response timeout expired or query id is invalid")
-
-
-@pytest.mark.parametrize(
-    "answer, error, level, reason",
-    [
-        (TelegramApi.answer_callback_query, QUERY_TOO_OLD, "warning", "callback_query_too_old"),
-        (TelegramApi.answer_callback_query, BadRequest("Url_invalid"), "error", None),
-        (partial(TelegramApi.answer_inline_query, results=[]), QUERY_TOO_OLD, "error", None),
-    ],
-    ids=["tap_too_old", "other_refusal", "inline_query_too_old"],
-)
-async def test_only_a_tap_too_old_to_answer_is_a_warning(
-    telegram_api: TelegramApi,
-    bot: AsyncMock,
-    answer: Callable[..., Awaitable[None]],
-    error: BadRequest,
-    level: str,
-    reason: str | None,
-):
-    bot.answer_callback_query.side_effect = error
-    bot.do_api_request.side_effect = error
+async def test_an_inline_query_too_old_to_answer_still_fails(telegram_api: TelegramApi, bot: AsyncMock):
+    bot.do_api_request.side_effect = QUERY_TOO_OLD
 
     with capture_logs() as logs:
         with pytest.raises(BadRequest):
-            await answer(telegram_api, MagicMock(spec=Update))
+            await telegram_api.answer_inline_query(MagicMock(spec=Update), [])
 
     failure = next(entry for entry in logs if entry["event"] == "Telegram call failed")
-    assert failure["log_level"] == level
-    assert failure.get("reason") == reason
-    assert ("exc_info" in failure) is (level == "error")
+    assert failure["log_level"] == "error"
 
 
 async def test_a_refused_group_stays_an_error(telegram_api: TelegramApi, bot: AsyncMock):

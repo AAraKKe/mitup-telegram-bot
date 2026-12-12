@@ -142,12 +142,13 @@ SUPPRESSED_EXCEPTIONS = {
 ```
 
 <note>
-Two suppression mechanisms exist at different layers — use the correct one:
+Suppression exists at different layers. Use the correct one:
 
 - **`SUPPRESSED_EXCEPTIONS`** (global, `error_handler.py`): for Telegram API errors that can arise anywhere and should be silently ignored across all handlers.
 - **`EDIT_MESSAGE_ERRORS_TO_IGNORE_PATTERNS`** (inline, `api_wrapper.py`): for errors specific to `edit_message` calls (e.g. "Message is not modified") — caught before they reach the global error handler.
+- **`QUERY_TOO_OLD_ERROR_PATTERN`** (inline, `api_wrapper.py`): for the answer to a tap that came too late, which `answer_callback_query` logs as a warning instead of raising.
 
-Never add try/except blocks in handlers for either case.
+Never add try/except blocks in handlers for any of these cases.
 </note>
 
 ### Where an error is answered

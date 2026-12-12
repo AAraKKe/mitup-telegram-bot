@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from enum import Enum, auto
 from typing import Any, cast
@@ -1279,6 +1280,44 @@ async def test_post_commit_drain_failure_never_reaches_the_error_handler(
     # The interaction is counted as completed; the drain records its own failure separately.
     metrics.assert_emitted(name=MetricKey.FAULT, value=0)
     metrics.assert_emitted(name=MetricKey.POST_COMMIT_API_FAULT)
+
+
+@pytest.mark.parametrize("session_decorator", [db.with_session, db.with_session(write=True)], ids=["direct", "queued"])
+@pytest.mark.parametrize("update", [UpdateRequest(callback_query=True)], indirect=True)
+async def test_a_tap_handled_too_late_to_answer_ends_normally(
+    update: Update,
+    app: StubMitupApp,
+    metrics_client: MetricsClient,
+    metrics: MetricAssertions,
+    mock_session: MockDbSession,
+    session_decorator: Callable[..., Any],
+):
+    """Nothing broke when Telegram stops waiting for the answer, so no error screen replaces the
+    one the user is on and neither fault metric counts it."""
+    context = build_context(update, app, metrics=metrics_client)
+    # The real api, not MockApi: the refusal is handled inside it.
+    context.api = cast(MockApi, build_api(context))
+    context.bot.answer_callback_query.side_effect = BadRequest(
+        "Query is too old and response timeout expired or query id is invalid"
+    )
+
+    @session_decorator
+    async def answer_tap(session: AsyncSession, update: Update, context: StubMitupContext) -> str:
+        await context.api.answer_callback_query(update, "Invitations are closed", show_alert=True)
+        return "RESULT"
+
+    with capture_logs() as logs:
+        result = await callback_with_metrics(HandlerTestId.BINDABLE, "CallbackQuery", answer_tap, Env.PROD)(
+            update, context
+        )
+
+    assert result == "RESULT"
+    context.bot.do_api_request.assert_not_called()
+    metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
+    metrics.assert_not_emitted(name=MetricKey.POST_COMMIT_API_FAULT)
+    assert [entry["event"] for entry in logs if entry["log_level"] in ("warning", "error")] == [
+        "Callback query answer refused"
+    ]
 
 
 # ---------------------------------------------------------------------------

@@ -68,7 +68,8 @@ By the time the drain runs, the DB state is committed and correct — a failing 
 
 - `InactiveUserInteraction` (blocked bot / deleted account) → the tg user id is recorded on the outbox; the lifecycle's reconcile transaction marks the user inactive (emitting `INACTIVE_USER_SET`). The drain continues.
 - BadRequest "message is not modified" → success (two updates can render identical content under concurrency).
-- Any other per-call exception, network ones included → logged with the queued call name and its payload (sizes, ids and callback data, never rendered text or labels), plus a `PostCommitApiFault` metric via the adapter, and the drain continues: the remaining entries are independent deliveries to other chats. `log_telegram_failure` writes that line and `Telegram call failed`: `warning` with a `reason` and no traceback for a raw refusal from a private chat (`unreachable_caller_reason`) and for a tap too old to answer (`callback_query_too_old`), `error` with its traceback for everything else, a group's refusal included. It never emits the aggregate `Fault`: that is the invocation outcome, the handler is still on its way to completing normally, and a second writer on the shared EMF logger turns the datapoint into an array (see the `monitoring` skill).
+- A tap too old to answer → success (see [A tap too old to answer](#a-tap-too-old-to-answer)).
+- Any other per-call exception, network ones included → logged with the queued call name and its payload (sizes, ids and callback data, never rendered text or labels), plus a `PostCommitApiFault` metric via the adapter, and the drain continues: the remaining entries are independent deliveries to other chats. `log_telegram_failure` writes that line and `Telegram call failed`: `warning` with a `reason` and no traceback for a raw refusal from a private chat (`unreachable_caller_reason`), `error` with its traceback for everything else, a group's refusal included. It never emits the aggregate `Fault`: that is the invocation outcome, the handler is still on its way to completing normally, and a second writer on the shared EMF logger turns the datapoint into an array (see the `monitoring` skill).
 - The drain logs its outcome once (`queued` / `sent` / `failed` / `abandoned` / `skipped_inline_edits` / `inline_edit_timeouts`).
 
 #### The circuit breaker
@@ -128,7 +129,7 @@ A non-handler broadcast (mutate state, then fan out) wraps each critical section
 | `edit_message()` | Edit an existing message (handles inline messages too) |
 | `delete_message()` | Remove the message an update was tapped on, answering whether Telegram took it |
 | `answer_inline_query()` | Respond to an inline query with results (`cache_time` defaults to 60s; pass `0` for dynamic results) |
-| `answer_callback_query()` | Acknowledge a button press (skipped when Telegram already accepted an answer to that tap; an answer only queued does not count), optionally with a notice or a `url` to open (Telegram lets any bot open only a `t.me/<bot>?start=` link) |
+| `answer_callback_query()` | Acknowledge a button press (skipped when Telegram already accepted an answer to that tap or refused it as too old; an answer only queued does not count), optionally with a notice or a `url` to open (Telegram lets any bot open only a `t.me/<bot>?start=` link) |
 | `update_single_meeting_message()` | Update one stored meeting message |
 | `update_meeting_messages()` | Broadcast meeting state to all stored messages |
 | `notify_users_promoted_from_waiting_list()` | Notify users promoted from waiting list |
@@ -159,6 +160,13 @@ All edit operations route through the shared suppression logic (`handle_edit_err
 - **`Forbidden` on a meeting-message fan-out edit** — the chat is unreachable (user blocked the bot, deactivated their account, or the bot lost group access); same dead-message treatment: `MESSAGE_DELETED` plus the reconcile removal. `handle_edit_errors()` does not catch `Forbidden` — update-based edits answer a live interaction, where it cannot occur.
 
 The suppressed patterns are compiled regexes defined inside `libs/telegram/mitup_bot/api_wrapper.py` (grep for `_ERROR_PATTERNS` / `_ERRORS_TO_IGNORE_PATTERNS` to see the current list — the exact names and set of patterns change as Telegram's error strings evolve). Do not add custom try/except blocks for these cases — extend the regex list in that module instead.
+
+### A tap too old to answer
+
+Telegram refuses the answer to a tap the bot reaches about a minute late ("query is too old").
+`answer_callback_query()` logs one warning, `Callback query answer refused` with `reason="callback_query_too_old"`,
+and returns normally, immediate or queued, so callers never handle it. Returning therefore does not prove the user
+saw the answer. Any other refusal raises, and so does an inline query that is too old.
 
 ### Meeting message broadcast
 
