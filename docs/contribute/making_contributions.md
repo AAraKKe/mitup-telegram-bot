@@ -53,7 +53,7 @@ Push to your fork and open a merge request against `main`.
 
 * Write a clear description and link the issue with `Closes #N`.
 * Add a changelog fragment named after the new merge request number, such as `changelog.d/776.fix.md`, then commit and push it. [Versioning](versioning.md) explains the types and how to word it. The `check-changelog` job fails until the fragment is pushed.
-* Make sure the pipeline passes; it runs the same checks as `mb validate`, plus the changelog check.
+* Make sure the pipeline passes; it runs the same checks as `mb validate`, plus the changelog check. It runs in your fork, on your GitLab compute minutes, and stores its CI image in your fork's container registry, so keep the registry enabled.
 * [Sourcery AI](https://sourcery.ai/) reviews the merge request automatically; address anything relevant it raises.
 * A maintainer reviews after that, and merges once it is ready.
 

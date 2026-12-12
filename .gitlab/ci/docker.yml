@@ -53,16 +53,16 @@ build-docker-ci:
     # so without this the image would rebuild hourly.
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
-    # Build automatically for MR-specific images (when CI files changed in MR)
+    # Build automatically for MR-specific images (when CI files changed in MR, and in every fork)
     - if: '$CI_IMAGE_TAG =~ /^mr-/'
     # Build on main when CI files changed
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes: !reference [.ci-docker-files]
-    # Allow manual trigger with [build-ci] in commit message
-    - if: '$CI_COMMIT_TITLE =~ /\[build-ci\]/'
+    # Force a build on main with [build-ci] in the commit title
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_TITLE =~ /\[build-ci\]/'
 
-# Manual on-demand rebuild of the CI image. Nothing `needs` this job, so leaving it unplayed
-# affects nothing.
+# Manual on-demand rebuild of the CI image, on main only because it replaces the `latest` image every
+# other pipeline runs on. Nothing `needs` this job, so leaving it unplayed affects nothing.
 build-docker-ci-manual:
   stage: build-ci
   # Keep auto-cancel (workflow.auto_cancel.on_new_commit: interruptible) away from this job:
@@ -78,9 +78,8 @@ build-docker-ci-manual:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     # Redundant when the automatic job already runs
-    - if: '$CI_IMAGE_TAG =~ /^mr-/'
-      when: never
     - if: '$CI_COMMIT_TITLE =~ /\[build-ci\]/'
       when: never
-    - when: manual
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
       allow_failure: true

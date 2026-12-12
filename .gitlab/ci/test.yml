@@ -43,6 +43,9 @@ lock-diff-comment:
   rules:
     - *skip-on-schedules
     - *skip-on-tags
+    # A fork has no token to post the comment with
+    - if: '$CI_PROJECT_PATH != "meetupbot/mitup-telegram-bot"'
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - uv.lock

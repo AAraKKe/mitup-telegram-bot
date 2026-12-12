@@ -38,6 +38,9 @@ docs-snapshot-diff:
       - docs-diff.txt
     expire_in: 1 week
   rules:
+    # A fork has no token to post the comment with
+    - if: '$CI_PROJECT_PATH != "meetupbot/mitup-telegram-bot"'
+      when: never
     - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

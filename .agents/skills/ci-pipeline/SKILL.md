@@ -22,8 +22,8 @@ Most development work interacts with the **build** and **test** stages. The stag
 
 ## The CI image and the MR-image mechanism (`base.yml`, `docker.yml`)
 
-Jobs run on `registry.gitlab.com/meetupbot/mitup-telegram-bot/ci-python:${CI_IMAGE_TAG}`, built from
-`dev/docker/Dockerfile.ci`. That image pre-installs every locked dependency so jobs only sync the
+Jobs run on `${CI_REGISTRY_IMAGE}/ci-python:${CI_IMAGE_TAG}`, the registry of the project running the
+pipeline, built from `dev/docker/Dockerfile.ci`. That image pre-installs every locked dependency so jobs only sync the
 workspace sources. Two Dockerfile details matter:
 
 - `ENV UV_PROJECT_ENVIRONMENT=/opt/uv-venv` keeps the venv **outside** the checkout, which GitLab
@@ -50,18 +50,34 @@ the root and every member `pyproject.toml`, and the CI YAML). When an MR touches
 `CI_IMAGE_TAG` is set to `mr-${CI_MERGE_REQUEST_IID}` and the `build-docker-ci` job (stage
 `build-ci`) builds and pushes that MR-scoped image before the rest of the pipeline uses it.
 Otherwise `CI_IMAGE_TAG` stays `latest`. On `main`, a change to those files rebuilds and
-republishes `:latest`; `[build-ci]` in a commit title forces the build; a manual trigger is the
+republishes `:latest`; there, `[build-ci]` in a commit title forces the build and a manual trigger is the
 fallback.
 
 `FORCE_COLOR: "1"` is a global variable in `base.yml`: GitLab renders ANSI in job logs, and `mb`
 and pytest key their color output off it (animations stay off — `mb` only animates on a TTY).
+
+## Merge requests from forks
+
+GitLab runs a fork's MR pipeline in the fork, with the fork's registry, runners and variables. The first
+two `workflow.rules` in `base.yml` make that pipeline self-sufficient: it always builds its own CI image
+as `mr-<iid>` and skips dependency scanning, and a fork runs no other kind of pipeline. Keep it that way:
+
+- **Write image names with `${CI_REGISTRY_IMAGE}`.** Our registry is closed to non-members, so a job that
+  names our project's image fails in every fork.
+- **A job that needs one of our variables skips forks**, as `lock-diff-comment` and `docs-snapshot-diff` do,
+  with a rule on `$CI_PROJECT_PATH`.
+- **Never hand a fork our registry or tokens to make its pipeline pass.** A fork controls its own CI config,
+  so these rules protect nothing. What keeps its code away from our variables is the project setting
+  `ci_allow_fork_pipelines_to_run_in_parent_project`, which is API-only and stays `false`.
+- **Read the whole diff before queueing a fork's MR.** The merge train runs in our project, so any code in
+  the MR can read our unprotected variables and push to our registry.
 
 ## DAG: jobs start on `needs`, not stages
 
 Stages exist for display grouping; execution order comes from explicit `needs`. Most jobs carry
 `needs: [{job: build-docker-ci, optional: true}]` — the one real prerequisite every ci-image job
 has. `build-docker-ci` exists in the pipeline only when the image must actually be rebuilt (an MR
-touching `.ci-docker-files`, `main` with such changes, a `[build-ci]` title); then everything
+touching `.ci-docker-files`, any fork MR, `main` with such changes or a `[build-ci]` title); then everything
 waits for the fresh image. In every other pipeline the job is absent and `optional: true` lets
 dependents start immediately. The on-demand rebuild is the separate `build-docker-ci-manual` job,
 which nothing `needs` — an unplayed manual job in a `needs` list silently SKIPS all its dependents

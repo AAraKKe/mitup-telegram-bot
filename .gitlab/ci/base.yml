@@ -1,6 +1,7 @@
 # Custom image created for CI/CD purposes from Dockerfile.ci
 # Uses dynamic tagging to allow MR-specific images when CI dependencies change
-image: registry.gitlab.com/meetupbot/mitup-telegram-bot/ci-python:${CI_IMAGE_TAG}
+# The registry is the one of the project running the pipeline, which for a fork's MR is the fork.
+image: ${CI_REGISTRY_IMAGE}/ci-python:${CI_IMAGE_TAG}
 
 # Global variables for all jobs
 variables:
@@ -65,6 +66,16 @@ workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
+    # An MR from a fork runs in the fork, with the fork's registry, runners and variables. Our registry
+    # is closed to it, so it always builds its own image. Dependency scanning needs a GitLab tier that
+    # forks rarely have.
+    - if: '$CI_PROJECT_PATH != "meetupbot/mitup-telegram-bot" && $CI_MERGE_REQUEST_ID'
+      variables:
+        CI_IMAGE_TAG: "mr-${CI_MERGE_REQUEST_IID}"
+        DEPENDENCY_SCANNING_DISABLED: "true"
+    # Nothing else runs in a fork: its branches and tags have no image to run on and nothing to deploy.
+    - if: '$CI_PROJECT_PATH != "meetupbot/mitup-telegram-bot"'
+      when: never
     # MR with CI changes - use MR-specific image
     - if: '$CI_MERGE_REQUEST_ID'
       changes: !reference [.ci-docker-files]
