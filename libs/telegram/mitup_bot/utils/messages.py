@@ -311,6 +311,13 @@ class CommonMessages(MessageBase):
     BOT_BLOCKED_ALERT = (
         "You have blocked me, so I can't send you messages. To use Mitup again, unblock me and send /start."
     )
+    # TRANSLATORS: Alert shown when someone taps a button whose reply is a private message, but the bot
+    # TRANSLATORS: can't send it: they never started a private chat with the bot, or that chat no longer
+    # TRANSLATORS: exists. `${bot_handle}` is the bot's @username. Plain text, and at most 200 characters
+    # TRANSLATORS: with the username in it.
+    CHAT_NOT_STARTED_ALERT = (
+        "I can't message you until you start a chat with me. Open ${bot_handle}, send /start, then try again."
+    )
     # Answers a tap on a private screen reached from anywhere but the caller's own chat with the
     # bot. It ships as a plain callback-query alert (max 200 characters), so it must stay
     # entity-free and leave room for translation.

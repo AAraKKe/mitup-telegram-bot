@@ -156,8 +156,16 @@ exception: they edit the tapped card itself, in whatever chat it sits in.
 ### Inactive user handling
 
 `InactiveUserInteraction` with `private=True` triggers `handle_inactive_user()`, which transitions the user's `status` from `MEMBER` to `LEFT` via `User.mark_inactive()` and emits `INACTIVE_USER_SET`. This happens when:
-- A user has blocked the bot (raises `Forbidden`)
-- A user's account is deleted (raises `BadRequest` with "not found")
+- A user has blocked the bot, never opened its chat or deleted their account (`Forbidden`)
+- Telegram cannot find their chat (`BadRequest` naming "chat not found"; any other "not found" is re-raised)
+
+The exception carries the `reason` Telegram gave (`UnreachableCallerReason`). When the refused user is the
+one who tapped, `answer_unreachable_tap()` then answers their callback query: `CommonMessages.BOT_BLOCKED_ALERT`
+for a block, `CommonMessages.CHAT_NOT_STARTED_ALERT` for every other reason, in the stored language or else the
+client's. A refusal aimed at somebody else (a meeting owner, say) leaves the tap alone. The answer goes before the
+status change, so a database failure cannot leave the button loading. A handler that sends a private message
+answers its tap after the send, since the user only sees the first answer to a tap and the alert needs to be it. A send queued in write mode
+never gets here: its refusal surfaces in the post-commit drain, and the registry's auto-answer clears the spinner.
 
 The `private` flag distinguishes private chat errors (where we should mark inactive) from group chat errors (where we should not). The `TelegramApi` methods in `api_wrapper.py` raise `InactiveUserInteraction` with the appropriate `private` value.
 
@@ -165,14 +173,14 @@ The `private` flag distinguishes private chat errors (where we should mark inact
 
 The same two Telegram answers can also reach the error handler **raw**, from a send an update-driven
 handler made into the caller's own chat (the wrapper conversion above covers only the proactive-DM
-methods). `unreachable_caller_reason()`, in `api_wrapper.py` because the wrapper's failure lines read it too, classifies them: `Forbidden` → `bot_blocked_by_user`,
-`BadRequest` whose message names "chat not found" → `caller_chat_gone` (an account deleted or banned
-mid-interaction; the match is on the exact chat wording so a "message to … not found" BadRequest
+methods). `unreachable_caller_reason()`, in `api_wrapper.py` because the wrapper's failure lines read it too, classifies them: `Forbidden` → `bot_blocked_by_user`, unless
+its message says the bot can't initiate the conversation (`conversation_not_started`) or the user is
+deactivated (`caller_chat_gone`); `BadRequest` whose message names "chat not found" → `caller_chat_gone` (an
+account deleted or banned mid-interaction; the match is on the exact chat wording so a "message to … not found" BadRequest
 keeps faulting) — and `handle_unreachable_user()` answers, gated on `in_bot_chat()`: one warning
-under the constant event `Rejected interaction from an unreachable user` with that `reason`, the
-same MEMBER→LEFT transition through `handle_inactive_user()`, and — only when the update carries a
-callback query — a best-effort `CommonMessages.BOT_BLOCKED_ALERT` alert (only a blocked caller can
-ever receive it; a gone chat refuses it, which the best-effort swallow absorbs). The invocation
+under the constant event `Private message to user refused` (the one the wrapper writes too) with that
+`reason`, the same best-effort alert from `answer_unreachable_tap()`, and the same MEMBER→LEFT
+transition through `handle_inactive_user()`. The invocation
 closes as `FAULT=0`. Either error arriving from any other chat falls through to the fault
 classification: there it means a handler wrote into a chat the bot no longer belongs to.
 

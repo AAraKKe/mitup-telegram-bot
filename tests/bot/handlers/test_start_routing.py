@@ -18,9 +18,12 @@ import pytest
 from pydantic import SecretStr
 from sqlmodel import select
 from telegram import Update
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, ConversationHandler, ExtBot
 
+from mitup_bot import guards
 from mitup_bot.acquisition import INVITE_KIND
+from mitup_bot.api_wrapper import TelegramApi
 from mitup_bot.custom_context import BOT_CONFIG_KEY, MitupContext, MitupUserData
 from mitup_bot.handler_id import HandlerId
 from mitup_bot.handlers import HandlersRegistry
@@ -76,11 +79,12 @@ class RecordingContext(MitupContext):
     """
 
     created: ClassVar[list[MitupContext]] = []
+    api_type: ClassVar[type[TelegramApi]] = MockApi
 
     @classmethod
     def from_update(cls, update: object, application: Application) -> MitupContext:
         assert isinstance(update, Update)
-        context = MitupContext(application, update=update, metrics=make_test_metrics_client(), api=MockApi())
+        context = MitupContext(application, update=update, metrics=make_test_metrics_client(), api=cls.api_type())
         cls.created.append(context)
         return context
 
@@ -524,6 +528,37 @@ async def test_a_newcomer_invites_first_then_enters_setup_from_the_offer(
     )
     assert onboarding_state() is ConversationRegistrationProcessState.TIMEZONE
     assert newcomer.status is UserStatus.ONBOARDING
+
+
+async def test_starting_setup_after_blocking_the_bot_says_why_nothing_arrives(
+    routing_app: Application, mock_session: MockDbSession, monkeypatch: pytest.MonkeyPatch
+):
+    """The tap stays open until the prompt is sent, so the one answer Telegram takes carries the reason,
+    and the default group, which the update still reaches, adds no second one."""
+    monkeypatch.setattr(RecordingContext, "api_type", TelegramApi)
+    bot = cast(mock.MagicMock, routing_app.bot)
+    bot.do_api_request.side_effect = Forbidden("bot was blocked by the user")
+    tap = create_update(UpdateRequest(callback_query=cb.START_SETUP))
+
+    await process_update(routing_app, tap)
+
+    bot.answer_callback_query.assert_awaited_once_with(
+        guards.callback_query(tap).id,
+        text=CommonMessages.BOT_BLOCKED_ALERT.text(lang=TranslationEngine.FALLBACK_LANG),
+        show_alert=True,
+        url=None,
+    )
+
+
+async def test_a_setup_tap_that_cannot_be_answered_still_enters_setup(
+    routing_app: Application, mock_session: MockDbSession, monkeypatch: pytest.MonkeyPatch
+):
+    """The timezone question is already in the chat, so the reply to it has to be understood."""
+    monkeypatch.setattr(MockApi, "answer_callback_query", mock.AsyncMock(side_effect=BadRequest("Query is too old")))
+
+    await process_update(routing_app, create_update(UpdateRequest(callback_query=cb.START_SETUP)))
+
+    assert onboarding_state() is ConversationRegistrationProcessState.TIMEZONE
 
 
 async def test_an_existing_row_without_setup_is_reused_with_its_status(

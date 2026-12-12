@@ -76,8 +76,8 @@ async def deliver_one(
     """
     try:
         await api.send_message_to_user(user, view)
-    except InactiveUserInteraction:
-        return DeliveryClassification(BroadcastDeliveryStatus.SKIPPED_INACTIVE, "bot blocked by user")
+    except InactiveUserInteraction as error:
+        return DeliveryClassification(BroadcastDeliveryStatus.SKIPPED_INACTIVE, error.reason.value)
     except RetryAfter as error:
         delay = flood_control_backoff(error.retry_after)
         return DeliveryClassification(

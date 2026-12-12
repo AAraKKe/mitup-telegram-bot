@@ -10,8 +10,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from telegram import Update
 from telegram.error import BadRequest
 
-from mitup_bot import db, guards
-from mitup_bot.api_wrapper import UnreachableCallerReason, unreachable_caller_reason
+from mitup_bot import bot_links, db, guards
+from mitup_bot.api_wrapper import PRIVATE_MESSAGE_REFUSED_EVENT, unreachable_caller_reason
 from mitup_bot.config import Env
 from mitup_bot.custom_context import fault_fields_from_update
 from mitup_bot.exceptions import (
@@ -26,6 +26,7 @@ from mitup_bot.exceptions import (
     SharedMeetingError,
     SharedMeetingFinishedError,
     SharedMeetingGoneError,
+    UnreachableCallerReason,
     UserNotFound,
     UserPendingDeletion,
 )
@@ -252,32 +253,38 @@ async def handle_user_not_found(context: TMitupContext, update: Update):
 
 
 async def handle_unreachable_user(context: TMitupContext, update: Update, reason: UnreachableCallerReason):
-    """Answer a caller the bot cannot send to, and record them unreachable.
+    """Answer the tap of a caller whose own chat refused the bot's message, and record them unreachable.
 
-    A block only closes the bot's direction: taps keep arriving while every send is refused, so
-    the answer rides the callback-query alert, the only reply Telegram still delivers. A caller
-    whose chat is gone can receive nothing at all; the render is best-effort either way, like
-    every other render in this module.
+    The answer goes first so a database failure cannot leave the button loading.
     """
-    log.warning("Rejected interaction from an unreachable user", reason=reason.value)
+    log.warning(PRIVATE_MESSAGE_REFUSED_EVENT, reason=reason.value)
 
+    await answer_unreachable_tap(context, update, reason)
     if (tg_user := update.effective_user) is not None:
         await handle_inactive_user(tg_user.id)
 
+
+async def answer_unreachable_tap(context: TMitupContext, update: Update, reason: UnreachableCallerReason):
+    """Tell the person who tapped why the bot cannot message them.
+
+    Taps keep arriving while every send is refused, so the alert is the only reply Telegram still
+    delivers. Delivery is best-effort, like every other render in this module.
+    """
     if update.callback_query is None:
         return
 
     try:
-        await context.api.answer_callback_query(
-            update=update,
-            text=CommonMessages.BOT_BLOCKED_ALERT.text(lang=await resolve_lang(update)),
-            show_alert=True,
-        )
+        lang = await stored_or_client_lang(update)
+        if reason is UnreachableCallerReason.BOT_BLOCKED_BY_USER:
+            text = CommonMessages.BOT_BLOCKED_ALERT.text(lang=lang)
+        else:
+            text = CommonMessages.CHAT_NOT_STARTED_ALERT.text(lang=lang, bot_handle=bot_links.bot_handle())
+        await context.api.answer_callback_query(update=update, text=text, show_alert=True)
     except Exception:
         log.warning(
-            "Failed to deliver the blocked-bot alert to the user",
+            "Failed to deliver the unreachable-user alert to the user",
             exc_info=True,
-            reason="blocked_alert_undeliverable",
+            reason="unreachable_alert_undeliverable",
         )
 
 
@@ -527,7 +534,13 @@ async def handler(context: TMitupContext, error: Exception, env: Env) -> FaultOu
     if should_ignore_error(error):
         return HANDLED_OUTCOME
 
+    update = context.telegram_update
+
+    # The refused user can be somebody else, such as a meeting owner, and then the tap has nothing to
+    # do with the refusal. The answer goes first so a database failure cannot leave the button loading.
     if isinstance(error, InactiveUserInteraction) and error.private:
+        if update is not None and update.effective_user is not None and update.effective_user.id == error.tg_user_id:
+            await answer_unreachable_tap(context, update, error.reason)
         await handle_inactive_user(error.tg_user_id)
         return HANDLED_OUTCOME
 
@@ -544,13 +557,12 @@ async def handler(context: TMitupContext, error: Exception, env: Env) -> FaultOu
     # this runs, so one arriving from there means the path was left unguarded: it falls through to the
     # fault classification below, where the caller gets an alert instead of a /start that would land in
     # somebody else's chat.
-    update = context.telegram_update
     if isinstance(error, UserNotFound) and update is not None and can_reply_in_bot_chat(update):
         await handle_user_not_found(context, update)
         return HANDLED_OUTCOME
 
-    # A refused send into the caller's own chat (a blocked bot, or an account that no longer
-    # exists) is the same expected state a refused proactive DM reports as
+    # A refused send into the caller's own chat (a blocked bot, a chat never opened, or an account
+    # that no longer exists) is the same expected state a refused proactive DM reports as
     # InactiveUserInteraction, except here there is a live interaction to answer. The same
     # errors from any other chat stay faults.
     if (

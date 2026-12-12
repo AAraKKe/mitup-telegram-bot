@@ -35,6 +35,7 @@ from mitup_bot.exceptions import (
     CallbackQueryTextTooLong,
     InactiveUserInteraction,
     NoMessageAvailable,
+    UnreachableCallerReason,
 )
 from mitup_bot.keyboards import Keyboard
 from mitup_bot.models import Meetup, User
@@ -62,6 +63,11 @@ from mitup_bot.views import meeting as meeting_views
 from mitup_bot.views.meeting_text import title_content
 
 CHAT_NOT_FOUND_ERROR_PATTERN = re.compile(r"Chat not found", re.IGNORECASE)
+# The two Forbidden answers to a private send that are not a block: the user never opened the bot's
+# chat, or deleted their account.
+CONVERSATION_NOT_STARTED_ERROR_PATTERN = re.compile(r"can't initiate conversation", re.IGNORECASE)
+USER_DEACTIVATED_ERROR_PATTERN = re.compile(r"user is deactivated", re.IGNORECASE)
+QUERY_TOO_OLD_ERROR_PATTERN = re.compile(r"query is too old", re.IGNORECASE)
 MESSAGE_NOT_FOUND_ERROR_PATTERNS = [
     re.compile(r"Message_id_invalid"),
     re.compile(r"Message to edit not found"),
@@ -81,6 +87,8 @@ MESSAGE_NOT_DELETED_ERROR_PATTERNS = [
 CUSTOM_EMOJI_REJECTION_PATTERN = re.compile(r"custom[ _]emoji", re.IGNORECASE)
 
 log = structlog.get_logger(__name__)
+
+PRIVATE_MESSAGE_REFUSED_EVENT = "Private message to user refused"
 
 # Telegram Bot API hard limit for answerCallbackQuery text.
 CALLBACK_QUERY_TEXT_LIMIT = 200
@@ -606,20 +614,18 @@ def meeting_edit_log_facts(edit: MeetingMessageEdit) -> dict[str, Any]:
     } | keyboard_log_payload(edit.keyboard)
 
 
-class UnreachableCallerReason(StrEnum):
-    """Why a send into the caller's own chat was refused, split by the evidence the error carries."""
-
-    BOT_BLOCKED_BY_USER = auto()
-    CALLER_CHAT_GONE = auto()
-
-
 def unreachable_caller_reason(error: Exception) -> UnreachableCallerReason | None:
     """Classify `error` as a refused send into the caller's own chat, or None when it is not one.
 
-    A block answers Forbidden and a gone account answers BadRequest naming the chat; the other
-    "not found" variants (a message to edit or delete) are not about the caller and keep faulting.
+    Telegram answers Forbidden for a block, a chat the user never opened and a deleted account, and
+    BadRequest for a chat it cannot find; the other "not found" variants (a message to edit or delete)
+    are not about the caller and keep faulting.
     """
     if isinstance(error, Forbidden):
+        if CONVERSATION_NOT_STARTED_ERROR_PATTERN.search(error.message):
+            return UnreachableCallerReason.CONVERSATION_NOT_STARTED
+        if USER_DEACTIVATED_ERROR_PATTERN.search(error.message):
+            return UnreachableCallerReason.CALLER_CHAT_GONE
         return UnreachableCallerReason.BOT_BLOCKED_BY_USER
     if isinstance(error, BadRequest) and CHAT_NOT_FOUND_ERROR_PATTERN.search(error.message):
         return UnreachableCallerReason.CALLER_CHAT_GONE
@@ -627,17 +633,25 @@ def unreachable_caller_reason(error: Exception) -> UnreachableCallerReason | Non
 
 
 def log_telegram_failure(event: str, error: Exception, payload: dict[str, Any], **fields: Any):
-    """Log a failed Telegram call: a refused private chat is a warning, anything else an error.
+    """Log a failed Telegram call: a refused private chat and a tap too old to answer are warnings,
+    anything else an error.
 
     Group and channel ids are negative, and an inline message names no chat: a refusal from either
-    means the bot wrote somewhere it no longer belongs.
+    means the bot wrote somewhere it no longer belongs. Only a tap's answer carries `show_alert`, which
+    keeps an expired inline query an error.
     """
     chat_id = payload.get("chat_id")
-    reason = unreachable_caller_reason(error) if chat_id is not None and chat_id > 0 else None
+    reason: str | None = None
+    if chat_id is not None and chat_id > 0:
+        reason = unreachable_caller_reason(error)
+    elif (
+        "show_alert" in payload and isinstance(error, BadRequest) and QUERY_TOO_OLD_ERROR_PATTERN.search(error.message)
+    ):
+        reason = "callback_query_too_old"
     if reason is None:
         log.error(event, exc_info=error, error_type=qualified_type(error), payload=payload, **fields)
     else:
-        log.warning(event, reason=reason.value, payload=payload, **fields)
+        log.warning(event, reason=str(reason), payload=payload, **fields)
 
 
 def resolve_view(view: MitupView | RichContent | str, api_method: str) -> MitupView:
@@ -863,6 +877,8 @@ class TelegramApi:
     _outbox: ApiOutbox | None = None
     # Attached at construction by whoever builds an api for a handler; see the protocol.
     refresh_queue: RefreshQueue | None = None
+    # The tap Telegram last took an answer to. Only the first answer to a tap reaches the user.
+    _answered_query_id: str | None = None
 
     def __init__(self):
         self._adapter: ContextOrBotAdapter | None = None
@@ -1143,14 +1159,11 @@ class TelegramApi:
     async def _send_user_message_now(self, tg_user_id: int, view: MitupView) -> Message | None:
         try:
             return await self._send_now(tg_user_id, view)
-        except Forbidden as e:
-            log.warning("User has blocked the bot", tg_user_id=tg_user_id)
-            raise InactiveUserInteraction(tg_user_id, private=True) from e
-        except BadRequest as e:
-            if "not found" in e.message:
-                log.warning("User is not in Telegram", tg_user_id=tg_user_id)
-                raise InactiveUserInteraction(tg_user_id, private=True) from e
-            raise
+        except (Forbidden, BadRequest) as e:
+            if (reason := unreachable_caller_reason(e)) is None:
+                raise
+            log.warning(PRIVATE_MESSAGE_REFUSED_EVENT, tg_user_id=tg_user_id, reason=reason.value)
+            raise InactiveUserInteraction(tg_user_id, private=True, reason=reason) from e
 
     async def send_messages_to_users(
         self,
@@ -1366,8 +1379,11 @@ class TelegramApi:
         *,
         url: str | None = None,
     ):
-        """Acknowledge a tap. Telegram opens a `url` from any bot only for a `t.me/<bot>?start=` link,
-        and the url is never logged: it can carry a signed token."""
+        """Acknowledge a tap, unless Telegram already took an answer to it.
+
+        Telegram opens a `url` from any bot only for a `t.me/<bot>?start=` link, and the url is never
+        logged: it can carry a signed token.
+        """
         if isinstance(text, FormattedText) and text.entities:
             raise ValueError("Callback query text should not contain entities")
 
@@ -1385,7 +1401,11 @@ class TelegramApi:
         )
 
     async def _answer_callback_query_now(self, query_id: str, text: str | None, show_alert: bool, url: str | None):
+        if query_id == self._answered_query_id:
+            log.info("Callback query answer skipped", reason="already_answered")
+            return
         await self.adapter.bot.answer_callback_query(query_id, text=text, show_alert=show_alert, url=url)
+        self._answered_query_id = query_id
 
     def _render_meeting_message_edit(
         self,

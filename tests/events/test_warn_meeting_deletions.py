@@ -10,7 +10,7 @@ from telegram.error import BadRequest
 from mitup_bot.events import warn_meeting_deletions
 from mitup_bot.events.deletion_sweep import ResidueReason
 from mitup_bot.events.service import EventType
-from mitup_bot.exceptions import InactiveUserInteraction
+from mitup_bot.exceptions import InactiveUserInteraction, UnreachableCallerReason
 from mitup_bot.lifecycle import LifecyclePolicy
 from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring import MetricKey, MetricsClient, MetricUnit
@@ -139,7 +139,9 @@ async def test_notify_unreachable_owner_marks_the_warning_as_sent(
     meeting.expiration_time = dt.datetime.now(dt.UTC) - dt.timedelta(days=WARNING_DAYS + 2)
 
     register_nominated(mock_session, STATEMENT, (meeting,))
-    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(10, private=True)
+    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(
+        10, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER
+    )
 
     await warn_meeting_deletions.run(api, metrics_client)
     await metrics_client.flush()
@@ -163,7 +165,9 @@ async def test_notify_unreachable_owner_meeting_is_not_warned_again(
     create_user(id=1, tg_user_id=10, owned_meetings=[meeting], settings=create_settings(id=1))
 
     register_nominated(mock_session, STATEMENT, (meeting,))
-    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(10, private=True)
+    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(
+        10, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER
+    )
 
     await warn_meeting_deletions.run(api, metrics_client)
     sends_after_first_run = api.mock_method("send_message_to_user").call_count
@@ -247,7 +251,10 @@ async def test_warning_record_tells_a_delivered_notice_from_an_undeliverable_one
     create_user(id=2, tg_user_id=20, owned_meetings=[blocked], settings=create_settings(id=2))
 
     register_nominated(mock_session, STATEMENT, (reached, blocked))
-    api.mock_method("send_message_to_user").side_effect = [None, InactiveUserInteraction(20, private=True)]
+    api.mock_method("send_message_to_user").side_effect = [
+        None,
+        InactiveUserInteraction(20, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+    ]
 
     with capture_logs(processors=[merge_contextvars]) as logs:
         await warn_meeting_deletions.run(api, metrics_client)
@@ -273,7 +280,10 @@ async def test_the_warning_sweep_stamps_when_it_warned_for_both_dispositions(
     create_user(id=2, tg_user_id=20, owned_meetings=[blocked], settings=create_settings(id=2))
 
     register_nominated(mock_session, STATEMENT, (reached, blocked))
-    api.mock_method("send_message_to_user").side_effect = [None, InactiveUserInteraction(20, private=True)]
+    api.mock_method("send_message_to_user").side_effect = [
+        None,
+        InactiveUserInteraction(20, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+    ]
 
     before = dt.datetime.now(dt.UTC)
     await warn_meeting_deletions.run(api, metrics_client)
@@ -413,7 +423,10 @@ async def test_the_warning_summary_counts_owners_beside_meetings(
     create_user(id=3, tg_user_id=30, owned_meetings=[silent], settings=create_settings(id=3, deletion_warning=False))
 
     register_nominated(mock_session, STATEMENT, (*reached, *blocked, silent))
-    api.mock_method("send_message_to_user").side_effect = [None, InactiveUserInteraction(20, private=True)]
+    api.mock_method("send_message_to_user").side_effect = [
+        None,
+        InactiveUserInteraction(20, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+    ]
 
     with capture_logs(processors=[merge_contextvars]) as logs:
         await warn_meeting_deletions.run(api, metrics_client)

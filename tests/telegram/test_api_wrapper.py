@@ -5,6 +5,7 @@ import logging
 import re
 import warnings
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -33,6 +34,7 @@ from mitup_bot.api_wrapper import (
     DRAIN_NETWORK_FAILURE_LIMIT,
     EDIT_MESSAGE_TEXT_ENDPOINT,
     MESSAGE_DELETION_WINDOW,
+    PRIVATE_MESSAGE_REFUSED_EVENT,
     SEND_RICH_MESSAGE_ENDPOINT,
     TELEGRAM_CALL_ATTEMPTS,
     TELEGRAM_CALL_RETRY_BACKOFF_SECONDS,
@@ -44,7 +46,6 @@ from mitup_bot.api_wrapper import (
     OutboxStrategy,
     QueuedApiCall,
     TelegramApi,
-    UnreachableCallerReason,
     build_api,
     chat_member_is_admin,
     chat_member_is_banned,
@@ -66,6 +67,7 @@ from mitup_bot.exceptions import (
     CallbackQueryTextTooLong,
     InactiveUserInteraction,
     NoMessageAvailable,
+    UnreachableCallerReason,
 )
 from mitup_bot.keyboards import ButtonConfig, Keyboard
 from mitup_bot.models import MeetingImage, Meetup
@@ -340,30 +342,45 @@ async def test_send_message_to_user_with_plain_string(telegram_api: TelegramApi,
 
 
 @pytest.mark.parametrize(
-    "side_effect, tg_user_id",
+    "side_effect, reason",
     [
-        (Forbidden("Forbidden: bot was blocked by the user"), 111),
-        (BadRequest("Chat not found"), 222),
+        (
+            Forbidden("Forbidden: bot can't initiate conversation with a user"),
+            UnreachableCallerReason.CONVERSATION_NOT_STARTED,
+        ),
+        (BadRequest("Private chat not found"), UnreachableCallerReason.CALLER_CHAT_GONE),
     ],
     ids=["forbidden", "bad_request_not_found"],
 )
 async def test_send_message_to_user_raises_inactive_user(
-    telegram_api: TelegramApi, bot: AsyncMock, side_effect: Exception, tg_user_id: int
+    telegram_api: TelegramApi, bot: AsyncMock, side_effect: Exception, reason: UnreachableCallerReason
 ):
-    user = create_user(id=1, tg_user_id=tg_user_id)
+    """The exception and the one line logged for it both name why Telegram refused the message."""
+    user = create_user(id=1, tg_user_id=111)
     bot.do_api_request.side_effect = side_effect
 
-    with pytest.raises(InactiveUserInteraction) as exc_info:
-        await telegram_api.send_message_to_user(user, "test")
+    with capture_logs() as logs:
+        with pytest.raises(InactiveUserInteraction) as exc_info:
+            await telegram_api.send_message_to_user(user, "test")
 
-    assert exc_info.value.tg_user_id == tg_user_id
+    assert exc_info.value.tg_user_id == 111
+    assert exc_info.value.reason is reason
+    assert [entry for entry in logs if entry["event"] == PRIVATE_MESSAGE_REFUSED_EVENT] == [
+        {
+            "event": PRIVATE_MESSAGE_REFUSED_EVENT,
+            "log_level": "warning",
+            "tg_user_id": 111,
+            "reason": reason.value,
+        }
+    ]
 
 
 async def test_send_message_to_user_other_bad_request_reraised(telegram_api: TelegramApi, bot: AsyncMock):
+    """A "not found" about anything but the chat says nothing about the user."""
     user = create_user(id=1, tg_user_id=333)
-    bot.do_api_request.side_effect = BadRequest("Something else")
+    bot.do_api_request.side_effect = BadRequest("Message to be replied not found")
 
-    with pytest.raises(BadRequest, match="Something else"):
+    with pytest.raises(BadRequest, match="Message to be replied not found"):
         await telegram_api.send_message_to_user(user, "test")
 
 
@@ -1055,6 +1072,45 @@ async def test_a_failed_answer_never_logs_its_url(telegram_api: TelegramApi, bot
     failure = next(entry for entry in logs if entry["event"] == "Telegram call failed")
     assert failure["payload"] == {"query_id": update.callback_query.id, "text_len": 0, "show_alert": False}
     assert "secret" not in repr(logs)
+
+
+async def test_a_tap_takes_one_answer(telegram_api: TelegramApi, bot: AsyncMock):
+    """The user only sees the first answer to a tap, so a second is not sent, and another tap still gets its own."""
+    first_tap, second_tap = MagicMock(spec=Update), MagicMock(spec=Update)
+    first_tap.callback_query.id, second_tap.callback_query.id = "first", "second"
+
+    with capture_logs() as logs:
+        await telegram_api.answer_callback_query(first_tap)
+        await telegram_api.answer_callback_query(first_tap, "too late", show_alert=True)
+        await telegram_api.answer_callback_query(second_tap)
+
+    assert [call.args[0] for call in bot.answer_callback_query.await_args_list] == ["first", "second"]
+    assert logs == [{"event": "Callback query answer skipped", "log_level": "info", "reason": "already_answered"}]
+
+
+async def test_an_answer_telegram_refused_leaves_the_tap_open(telegram_api: TelegramApi, bot: AsyncMock):
+    update = MagicMock(spec=Update)
+    bot.answer_callback_query.side_effect = [BadRequest("Url_invalid"), True]
+
+    with pytest.raises(BadRequest):
+        await telegram_api.answer_callback_query(update, url="https://example.com")
+    await telegram_api.answer_callback_query(update, "Something went wrong", show_alert=True)
+
+    assert bot.answer_callback_query.await_args.kwargs["text"] == "Something went wrong"
+
+
+async def test_a_discarded_queued_answer_leaves_the_tap_open(telegram_api: TelegramApi, bot: AsyncMock):
+    """A rolled-back handler drops its queue, so the error handler's answer is the first one sent."""
+    update = MagicMock(spec=Update)
+    telegram_api.begin_capture()
+    await telegram_api.answer_callback_query(update, "You joined")
+    telegram_api.end_capture()
+
+    await telegram_api.answer_callback_query(update, "Something went wrong", show_alert=True)
+
+    bot.answer_callback_query.assert_awaited_once_with(
+        update.callback_query.id, text="Something went wrong", show_alert=True, url=None
+    )
 
 
 async def test_answer_callback_query_accepts_text_at_the_limit(telegram_api: TelegramApi, bot: AsyncMock):
@@ -2466,12 +2522,25 @@ async def test_an_unclassified_failure_is_an_error_describing_the_call_by_size(
     "error, reason",
     [
         (Forbidden("bot was blocked by the user"), UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+        (
+            Forbidden("Forbidden: bot can't initiate conversation with a user"),
+            UnreachableCallerReason.CONVERSATION_NOT_STARTED,
+        ),
+        (Forbidden("Forbidden: user is deactivated"), UnreachableCallerReason.CALLER_CHAT_GONE),
         (BadRequest("Chat not found"), UnreachableCallerReason.CALLER_CHAT_GONE),
         (BadRequest("chat not found"), UnreachableCallerReason.CALLER_CHAT_GONE),
         (BadRequest("Message to delete not found"), None),
         (ValueError("boom"), None),
     ],
-    ids=["blocked", "chat_gone", "chat_gone_lowercase", "message_not_found", "unrelated"],
+    ids=[
+        "blocked",
+        "never_started",
+        "deactivated",
+        "chat_gone",
+        "chat_gone_lowercase",
+        "message_not_found",
+        "unrelated",
+    ],
 )
 def test_unreachable_caller_reasons_match_the_exact_evidence(error: Exception, reason: UnreachableCallerReason | None):
     """Only the two caller-scoped errors classify; other "not found" BadRequests are about a
@@ -2508,6 +2577,39 @@ async def test_a_refused_private_chat_is_a_warning_with_its_reason(
     }
     assert "exc_info" not in failure
     assert "error_type" not in failure
+
+
+QUERY_TOO_OLD = BadRequest("Query is too old and response timeout expired or query id is invalid")
+
+
+@pytest.mark.parametrize(
+    "answer, error, level, reason",
+    [
+        (TelegramApi.answer_callback_query, QUERY_TOO_OLD, "warning", "callback_query_too_old"),
+        (TelegramApi.answer_callback_query, BadRequest("Url_invalid"), "error", None),
+        (partial(TelegramApi.answer_inline_query, results=[]), QUERY_TOO_OLD, "error", None),
+    ],
+    ids=["tap_too_old", "other_refusal", "inline_query_too_old"],
+)
+async def test_only_a_tap_too_old_to_answer_is_a_warning(
+    telegram_api: TelegramApi,
+    bot: AsyncMock,
+    answer: Callable[..., Awaitable[None]],
+    error: BadRequest,
+    level: str,
+    reason: str | None,
+):
+    bot.answer_callback_query.side_effect = error
+    bot.do_api_request.side_effect = error
+
+    with capture_logs() as logs:
+        with pytest.raises(BadRequest):
+            await answer(telegram_api, MagicMock(spec=Update))
+
+    failure = next(entry for entry in logs if entry["event"] == "Telegram call failed")
+    assert failure["log_level"] == level
+    assert failure.get("reason") == reason
+    assert ("exc_info" in failure) is (level == "error")
 
 
 async def test_a_refused_group_stays_an_error(telegram_api: TelegramApi, bot: AsyncMock):

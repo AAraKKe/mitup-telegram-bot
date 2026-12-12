@@ -10,7 +10,7 @@ msgstr ""
 "Project-Id-Version: mitup_bot 0.0.1\n"
 "Report-Msgid-Bugs-To: https://gitlab.com/meetupbot/mitup-telegram-bot/issues/new\n"
 "POT-Creation-Date: 2024-10-05 16:34+0100\n"
-"PO-Revision-Date: 2026-12-11 22:36\n"
+"PO-Revision-Date: 2026-12-11 23:57\n"
 "Language: en\n"
 "MIME-Version: 1.0\n"
 "X-Crowdin-SourceKey: msgstr\n"
@@ -418,6 +418,13 @@ msgstr "You don't have a Mitup account right now. Send /start and I'll set you u
 
 msgid "CommonMessages.BOT_BLOCKED_ALERT"
 msgstr "You have blocked me, so I can't send you messages. To use Mitup again, unblock me and send /start."
+
+#. Alert shown when someone taps a button whose reply is a private message, but the bot
+#. can't send it: they never started a private chat with the bot, or that chat no longer
+#. exists. `${bot_handle}` is the bot's @username. Plain text, and at most 200 characters
+#. with the username in it.
+msgid "CommonMessages.CHAT_NOT_STARTED_ALERT"
+msgstr "I can't message you until you start a chat with me. Open ${bot_handle}, send /start, then try again."
 
 msgid "CommonMessages.PRIVATE_CHAT_ONLY_ALERT"
 msgstr "Mitup isn't made for group chats. Open a private chat with me to keep going, and if I was added to this chat, please remove me."

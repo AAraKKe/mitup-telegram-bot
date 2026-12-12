@@ -12,7 +12,7 @@ from telegram.error import BadRequest
 from mitup_bot.events import delete_meetings
 from mitup_bot.events.deletion_sweep import STUCK_RESIDUE_DAYS, ResidueReason
 from mitup_bot.events.service import EventType
-from mitup_bot.exceptions import InactiveUserInteraction
+from mitup_bot.exceptions import InactiveUserInteraction, UnreachableCallerReason
 from mitup_bot.lifecycle import LifecyclePolicy
 from mitup_bot.models import Meetup
 from mitup_bot.models.users import UserStatus
@@ -151,7 +151,10 @@ async def test_delete_meeting_whose_owner_is_unreachable(
     create_joined_link(user=outside_user, meetup=meeting_unnotified, id=1)
 
     register_nominated(mock_session, STATEMENT, (meeting_ok, meeting_unnotified))
-    api.mock_method("send_message_to_user").side_effect = [None, InactiveUserInteraction(20, private=True)]
+    api.mock_method("send_message_to_user").side_effect = [
+        None,
+        InactiveUserInteraction(20, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+    ]
 
     await delete_meetings.run(api, metrics_client)
     await metrics_client.flush()
@@ -196,7 +199,9 @@ async def test_delete_meeting_whose_owner_is_unreachable_is_not_nominated_again(
     create_user(id=1, tg_user_id=10, owned_meetings=[meeting], settings=create_settings(id=1))
 
     register_nominated(mock_session, STATEMENT, (meeting,))
-    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(10, private=True)
+    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(
+        10, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER
+    )
 
     await delete_meetings.run(api, metrics_client)
     sends_after_first_run = api.mock_method("send_message_to_user").call_count
@@ -297,7 +302,9 @@ async def test_a_meeting_waiting_out_its_lead_is_not_counted_as_overdue(
     meeting.warned_time = dt.datetime.now(dt.UTC) - dt.timedelta(days=LEAD_DAYS + 1)
 
     register_nominated(mock_session, STATEMENT, (meeting,))
-    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(10, private=True)
+    api.mock_method("send_message_to_user").side_effect = InactiveUserInteraction(
+        10, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER
+    )
 
     await delete_meetings.run(api, metrics_client)
 

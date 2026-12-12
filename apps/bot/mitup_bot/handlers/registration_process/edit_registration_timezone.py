@@ -1,8 +1,10 @@
+from contextlib import suppress
 from typing import cast
 
 import structlog
 from sqlmodel.ext.asyncio.session import AsyncSession
 from telegram import Location, MessageEntity, Update
+from telegram.error import TelegramError
 from telegram.ext import ApplicationHandlerStop, ConversationHandler, filters
 
 from mitup_bot import guards, timezone_api
@@ -71,12 +73,16 @@ async def callback_query_start_setup(
     The update is always claimed: left to the default group, the tap would end an invite in progress
     and be answered a second time.
     """
-    # Answered first: claiming the update raises past the registry's own answer.
-    await context.api.answer_callback_query(update)
-    if (state := await start_onboarding(update, context)) is not None:
-        return state
-    await replace_with_main_menu(update, context)
-    return ConversationHandler.END
+    state = await start_onboarding(update, context)
+    if state is None:
+        await replace_with_main_menu(update, context)
+        state = ConversationHandler.END
+    # Answered here because claiming the update raises past the registry's own answer, and last so a
+    # refused message reaches the error handler with the tap still open. A failed answer must not undo
+    # the step already on screen.
+    with suppress(TelegramError):
+        await context.api.answer_callback_query(update)
+    return state
 
 
 @with_session

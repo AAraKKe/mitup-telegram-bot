@@ -5,7 +5,7 @@ from telegram.error import TimedOut
 
 from mitup_bot.events.broadcast import reporting
 from mitup_bot.events.broadcast.types import LanguageBreakdown
-from mitup_bot.exceptions import InactiveUserInteraction
+from mitup_bot.exceptions import InactiveUserInteraction, UnreachableCallerReason
 from mitup_bot.models.broadcasts import BroadcastStatus
 from mitup_bot.utils.entities import parse_format_tags
 from mitup_bot.utils.messages import BroadcastOperatorMessages
@@ -166,7 +166,10 @@ async def test_notify_operators_falls_back_to_admins_when_author_unreachable(
     load_operators = mock.AsyncMock(return_value={999: admin})
     monkeypatch.setattr(reporting, "load_operators", load_operators)
     # The author DM fails; the fallback DM to the admin succeeds.
-    api.mock_method("send_message_to_user").side_effect = [InactiveUserInteraction(500, private=True), None]
+    api.mock_method("send_message_to_user").side_effect = [
+        InactiveUserInteraction(500, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+        None,
+    ]
     summary = make_summary(status=BroadcastStatus.DONE)
 
     await reporting.notify_operators(api, [500, 999], 500, summary)
@@ -215,7 +218,10 @@ async def test_notify_admins_continues_past_unreachable_operator(api: MockApi, m
     reachable = create_member(1, 500, "en")
     unreachable = create_member(2, 501, "en")
     monkeypatch.setattr(reporting, "load_operators", mock.AsyncMock(return_value={500: reachable, 501: unreachable}))
-    api.mock_method("send_message_to_user").side_effect = [None, InactiveUserInteraction(501, private=True)]
+    api.mock_method("send_message_to_user").side_effect = [
+        None,
+        InactiveUserInteraction(501, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+    ]
     summary = make_summary(status=BroadcastStatus.DONE)
 
     await reporting.notify_admins(api, [500, 501], summary)

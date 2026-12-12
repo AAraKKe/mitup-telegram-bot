@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import StrEnum, auto
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -377,11 +378,20 @@ class InvalidLanguageError(ValueError):
         super().__init__(f"Language {idx} is not supported and was received as callabck id.")
 
 
+class UnreachableCallerReason(StrEnum):
+    """Why Telegram refused a message to a user's private chat."""
+
+    BOT_BLOCKED_BY_USER = auto()
+    CONVERSATION_NOT_STARTED = auto()
+    CALLER_CHAT_GONE = auto()
+
+
 class InactiveUserInteraction(RuntimeError):
     # Carries the TELEGRAM user id (raise sites pass user.tg_user_id).
-    def __init__(self, tg_user_id: int, private: bool):
+    def __init__(self, tg_user_id: int, private: bool, reason: UnreachableCallerReason):
         self.tg_user_id = tg_user_id
         self.private = private
+        self.reason = reason
         super().__init__(f"The user {tg_user_id} is inactive and interacted with the bot")
 
 

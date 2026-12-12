@@ -346,6 +346,9 @@ msgstr "Non tes conta de Mitup neste momento. Envía /start e prepároche todo."
 msgid "CommonMessages.BOT_BLOCKED_ALERT"
 msgstr "Bloqueáchesme, así que non podo enviarche mensaxes. Para usar Mitup de novo, desbloquéame e envía /start."
 
+msgid "CommonMessages.CHAT_NOT_STARTED_ALERT"
+msgstr "Non podo escribirche ata que inicies unha conversa comigo. Abre ${bot_handle}, envía /start e volve tentalo."
+
 msgid "CommonMessages.PRIVATE_CHAT_ONLY_ALERT"
 msgstr "Mitup non está feito para chats de grupo. Abre un chat privado comigo para continuar e, se me engadiron a este chat, sácame, por favor."
 

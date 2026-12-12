@@ -13,7 +13,7 @@ from mitup_bot.events.broadcast.types import (
     DeliveryOutcome,
     PendingDelivery,
 )
-from mitup_bot.exceptions import InactiveUserInteraction
+from mitup_bot.exceptions import InactiveUserInteraction, UnreachableCallerReason
 from mitup_bot.models.broadcasts import BroadcastDeliveryStatus
 from mitup_bot.views.factory import broadcast_recipient_view
 from tests.helpers import MockApi, create_member
@@ -28,7 +28,12 @@ RETRY_PENDING = BroadcastDeliveryStatus.RETRY_PENDING
     "side_effect, expected_status, expected_error, expected_flood",
     [
         (None, SENT, None, False),
-        (InactiveUserInteraction(10, private=True), SKIPPED, "bot blocked by user", False),
+        (
+            InactiveUserInteraction(10, private=True, reason=UnreachableCallerReason.CONVERSATION_NOT_STARTED),
+            SKIPPED,
+            "conversation_not_started",
+            False,
+        ),
         (BadRequest("bad payload"), FAILED, "bad payload", False),
         (RuntimeError("boom"), RETRY_PENDING, "boom", False),
         (RetryAfter(30), RETRY_PENDING, "Flood control exceeded. Retry in 30 seconds", True),

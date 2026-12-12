@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from unittest import mock
 
 import pytest
 from structlog.testing import capture_logs
@@ -15,7 +16,8 @@ from telegram import (
 from telegram import User as TgUser
 from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 
-from mitup_bot import db
+from mitup_bot import bot_links, db
+from mitup_bot.api_wrapper import PRIVATE_MESSAGE_REFUSED_EVENT
 from mitup_bot.config import Env
 from mitup_bot.custom_context import BOT_CONFIG_KEY, fault_fields_from_update
 from mitup_bot.exceptions import (
@@ -37,6 +39,7 @@ from mitup_bot.exceptions import (
     SharedMeetingError,
     SharedMeetingFinishedError,
     SharedMeetingGoneError,
+    UnreachableCallerReason,
     UserNotFound,
     UserPendingDeletion,
 )
@@ -114,7 +117,11 @@ async def test_handle_inactive_user_error(
     mock_session.add_object(user, query_field="tg_user_id")
 
     with capture_logs() as logs:
-        await error_handler.handler(context, InactiveUserInteraction(user.tg_user_id, private=True), Env.DEV)
+        await error_handler.handler(
+            context,
+            InactiveUserInteraction(user.tg_user_id, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+            Env.DEV,
+        )
     await context.metrics.flush()
 
     assert user.status is UserStatus.LEFT
@@ -136,7 +143,11 @@ async def test_handle_inactive_user_joined_only_is_noop(
     mock_session.add_object(user, query_field="tg_user_id")
 
     with capture_logs() as logs:
-        await error_handler.handler(context, InactiveUserInteraction(user.tg_user_id, private=True), Env.DEV)
+        await error_handler.handler(
+            context,
+            InactiveUserInteraction(user.tg_user_id, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+            Env.DEV,
+        )
     await context.metrics.flush()
 
     assert user.status is UserStatus.JOINED_ONLY
@@ -154,12 +165,109 @@ async def test_handle_inactive_user_left_is_noop(
     mock_session.add_object(user, query_field="tg_user_id")
 
     with capture_logs() as logs:
-        await error_handler.handler(context, InactiveUserInteraction(user.tg_user_id, private=True), Env.DEV)
+        await error_handler.handler(
+            context,
+            InactiveUserInteraction(user.tg_user_id, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+            Env.DEV,
+        )
     await context.metrics.flush()
 
     assert user.status is UserStatus.LEFT
     assert not [entry for entry in logs if entry["event"] == "User status changed"]
     metrics.assert_not_emitted(name=MetricKey.FAULT, value=1)
+
+
+# --- Answering the tap behind a refused private message ---
+
+
+@pytest.mark.parametrize(
+    "reason, alert",
+    [
+        (UnreachableCallerReason.BOT_BLOCKED_BY_USER, CommonMessages.BOT_BLOCKED_ALERT.text(lang="es")),
+        (
+            UnreachableCallerReason.CONVERSATION_NOT_STARTED,
+            CommonMessages.CHAT_NOT_STARTED_ALERT.text(lang="es", bot_handle=bot_links.bot_handle()),
+        ),
+    ],
+)
+async def test_a_tap_whose_private_reply_is_refused_is_answered_with_why(
+    reason: UnreachableCallerReason, alert: str, app: StubMitupApp, mock_session: MockDbSession
+):
+    """Someone tapping a card in a group may never have opened the bot's chat, and telling them they
+    blocked the bot would be false."""
+    mock_session.add_user(create_user(id=1, tg_user_id=DEFAULT_USER_ID, settings=create_settings(language="es")))
+    context = build_card_context(app, Chat.GROUP)
+
+    outcome = await error_handler.handler(
+        context, InactiveUserInteraction(DEFAULT_USER_ID, private=True, reason=reason), Env.PROD
+    )
+
+    context.api.assert_answer_callback_query_called(context.telegram_update, text=alert, show_alert=True)
+    assert outcome == HANDLED_OUTCOME
+
+
+async def test_a_refused_message_to_somebody_else_leaves_the_tap_alone(app: StubMitupApp, mock_session: MockDbSession):
+    """The refused user can be a meeting owner, whose block says nothing about the person who tapped."""
+    owner = create_user(id=2, tg_user_id=DEFAULT_USER_ID + 1)
+    mock_session.add_object(owner, query_field="tg_user_id")
+    context = build_callback_context(app)
+
+    await error_handler.handler(
+        context,
+        InactiveUserInteraction(owner.tg_user_id, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+        Env.PROD,
+    )
+
+    context.api.assert_method_just_called("answer_callback_query", times=0)
+    assert owner.status is UserStatus.LEFT
+
+
+async def test_the_refusal_alert_falls_back_to_the_client_language(app: StubMitupApp, mock_session: MockDbSession):
+    """Someone who never opened the bot's chat may have no account row to read a language from."""
+    context = build_localized_callback_context(app, "es-MX")
+
+    await error_handler.handler(
+        context,
+        InactiveUserInteraction(DEFAULT_USER_ID, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+        Env.PROD,
+    )
+
+    context.api.assert_answer_callback_query_called(
+        context.telegram_update, text=CommonMessages.BOT_BLOCKED_ALERT.text(lang="es_ES"), show_alert=True
+    )
+
+
+async def test_the_refusal_alert_names_the_bot_that_is_running(app: StubMitupApp, mock_session: MockDbSession):
+    bot_links.configure("mitupstagingbot")
+    context = build_callback_context(app)
+
+    await error_handler.handler(
+        context,
+        InactiveUserInteraction(DEFAULT_USER_ID, private=True, reason=UnreachableCallerReason.CONVERSATION_NOT_STARTED),
+        Env.PROD,
+    )
+
+    assert "@mitupstagingbot" in context.api.call_args("answer_callback_query").kwargs["text"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        InactiveUserInteraction(DEFAULT_USER_ID, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+        Forbidden("bot was blocked by the user"),
+    ],
+    ids=["private_message", "reply_in_the_bot_chat"],
+)
+async def test_the_tap_is_answered_even_when_the_user_cannot_be_marked_inactive(
+    error: Exception, app: StubMitupApp, mock_session: MockDbSession
+):
+    context = build_callback_context(app)
+
+    with mock.patch.object(error_handler, "handle_inactive_user", side_effect=RuntimeError("database down")):
+        with pytest.raises(RuntimeError, match="database down"):
+            await error_handler.handler(context, error, Env.PROD)
+
+    context.api.assert_method_just_called("answer_callback_query")
 
 
 # --- Pending deletion handling ---
@@ -419,10 +527,20 @@ UNREACHABLE_ERRORS = [
 ]
 
 
-@pytest.mark.parametrize("error, reason", UNREACHABLE_ERRORS)
+@pytest.mark.parametrize(
+    "error, alert",
+    [
+        (Forbidden("bot was blocked by the user"), CommonMessages.BOT_BLOCKED_ALERT.text(lang="es")),
+        (
+            BadRequest("Chat not found"),
+            CommonMessages.CHAT_NOT_STARTED_ALERT.text(lang="es", bot_handle=bot_links.bot_handle()),
+        ),
+    ],
+    ids=["blocked", "chat_gone"],
+)
 async def test_unreachable_user_tap_is_answered_with_the_alert_and_no_fault(
     error: Exception,
-    reason: str,
+    alert: str,
     app: StubMitupApp,
     mock_session: MockDbSession,
     metrics_client: MetricsClient,
@@ -438,9 +556,7 @@ async def test_unreachable_user_tap_is_answered_with_the_alert_and_no_fault(
     outcome = await error_handler.handler(context, error, Env.PROD)
     await context.metrics.flush()
 
-    context.api.assert_answer_callback_query_called(
-        context.telegram_update, text=CommonMessages.BOT_BLOCKED_ALERT.text(lang="es"), show_alert=True
-    )
+    context.api.assert_answer_callback_query_called(context.telegram_update, text=alert, show_alert=True)
     context.api.assert_send_message_not_called()
     assert outcome == FaultOutcome(0)
     metrics.assert_not_emitted(name=MetricKey.FAULT, value=1)
@@ -477,7 +593,7 @@ async def test_unreachable_user_is_recorded_as_a_handled_rejection(
     with capture_logs() as logs:
         await error_handler.handler(context, error, Env.PROD)
 
-    rejections = [entry for entry in logs if entry["event"] == "Rejected interaction from an unreachable user"]
+    rejections = [entry for entry in logs if entry["event"] == PRIVATE_MESSAGE_REFUSED_EVENT]
     assert len(rejections) == 1, f"captured {[entry['event'] for entry in logs]}"
     assert rejections[0]["log_level"] == "warning"
     assert rejections[0]["reason"] == reason
@@ -512,9 +628,11 @@ async def test_unreachable_user_suppresses_delivery_failures(
         # Must not raise a second exception.
         outcome = await error_handler.handler(context, error, Env.PROD)
 
-    swallowed = next(entry for entry in logs if entry["event"] == "Failed to deliver the blocked-bot alert to the user")
+    swallowed = next(
+        entry for entry in logs if entry["event"] == "Failed to deliver the unreachable-user alert to the user"
+    )
     assert swallowed["log_level"] == "warning"
-    assert swallowed["reason"] == "blocked_alert_undeliverable"
+    assert swallowed["reason"] == "unreachable_alert_undeliverable"
     assert outcome == FaultOutcome(0)
 
 
@@ -1877,7 +1995,11 @@ async def test_every_inactive_user_outcome_is_recorded(
         mock_session.add_object(create_user(id=42, tg_user_id=777, status=status), query_field="tg_user_id")
 
     with capture_logs() as logs:
-        await error_handler.handler(context, InactiveUserInteraction(777, private=True), Env.DEV)
+        await error_handler.handler(
+            context,
+            InactiveUserInteraction(777, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+            Env.DEV,
+        )
 
     lines = [entry for entry in logs if entry["event"] == event]
     assert len(lines) == 1
@@ -1892,7 +2014,11 @@ async def test_the_transition_line_names_both_statuses(context: StubMitupContext
     mock_session.add_object(create_user(id=42, tg_user_id=777, status=UserStatus.MEMBER), query_field="tg_user_id")
 
     with capture_logs() as logs:
-        await error_handler.handler(context, InactiveUserInteraction(777, private=True), Env.DEV)
+        await error_handler.handler(
+            context,
+            InactiveUserInteraction(777, private=True, reason=UnreachableCallerReason.BOT_BLOCKED_BY_USER),
+            Env.DEV,
+        )
 
     transitions = [entry for entry in logs if entry["event"] == "User status changed"]
     assert transitions[0]["previous_status"] == "member"
