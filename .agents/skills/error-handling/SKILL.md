@@ -63,11 +63,11 @@ bot's own chat, so there is no group branch; language resolution and best-effort
 legacy path above.
 
 The line's `outcome` is `prompt_replaced` there and `outcome_screen_kept` for a second press of the
-button that ended a flow: `context.repeats_flow_ending_tap` recognises it by message and callback
+button a flow handled last: `context.repeats_last_flow_tap` recognises it by message and callback
 data for `REPEATED_TAP_SECONDS`, and the query is only answered, because that message already shows
-the result. `stale_cancel` does the same. A later press means the result never replaced the button, so
-it gets the stale answer. A flow takes part by calling `context.store_flow_ending_tap` once its handler
-is done, whether it returned or raised.
+the result. `stale_cancel` only answers such a press too. A later press means the result never replaced
+the button, so it gets the stale answer. `SoleConversationHandler` stores every press its conversation
+handles, whether the handler returned or raised, so no flow has to do anything to take part.
 
 A button that acts on what the last message showed, such as the invite's Confirm, only works on that
 message: the flow stores it with `context.store_screen` and checks `context.on_current_screen`. An older

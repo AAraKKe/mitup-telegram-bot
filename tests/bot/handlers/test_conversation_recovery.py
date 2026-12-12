@@ -47,6 +47,8 @@ from mitup_bot.handlers.meeting.enums import ConversationInviteState, Conversati
 from mitup_bot.handlers.meeting.invite_users import INVITE_NAME_REJECTED_EVENT
 from mitup_bot.handlers.registration_process.enums import RegistrationProcessHandlerId
 from mitup_bot.handlers.stale_conversation import STALE_CONVERSATION_EVENT
+from mitup_bot.handlers.supporter_grant import confirm
+from mitup_bot.handlers.supporter_grant.enums import ConversationGrantState, GrantHandlerId
 from mitup_bot.models import JoinedUsers, MeetingCounts, Meetup, User
 from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring.metric_keys import Feature, MetricKey
@@ -1078,6 +1080,83 @@ async def test_confirming_twice_adds_one_guest_and_keeps_the_confirmation(
         routing_app, UpdateRequest(callback_query=later_button, tapped_message_id=screen), tg_chat, tg_user
     )
     assert len(views_sent_for(dead)) == 1
+
+
+@pytest.mark.parametrize(
+    "editor, ending_button",
+    [
+        (cb.EDIT_MEETING_TITLE, cb.EDIT_MEETING_CANCEL),
+        (cb.EDIT_MEETING_MAX_PARTICIPANTS, cb.EDIT_MEETING_NO_LIMIT_PARTICIPANTS),
+    ],
+    ids=["cancel", "choice"],
+)
+async def test_pressing_twice_the_button_that_ends_a_flow_keeps_its_result(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    editor: CallbackData,
+    ending_button: CallbackData,
+):
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    await process(routing_app, UpdateRequest(callback_query=editor.with_id(meeting.db_id)), tg_chat, tg_user)
+    press = UpdateRequest(callback_query=ending_button.with_id(meeting.db_id))
+
+    first = await process(routing_app, press, tg_chat, tg_user)
+    connections = mock_session.connection.await_count
+    second = await process(routing_app, press, tg_chat, tg_user)
+
+    assert len(views_sent_for(first)) == 1
+    assert views_sent_for(second) == []
+    assert mock_session.connection.await_count == connections
+    closed = cast(MockApi, context_of(second).api).call_args_list("close_callback_query")
+    [answer] = [*answers_given_to(second), *closed]
+    assert "text" not in answer.kwargs
+
+
+async def test_pressing_twice_a_button_that_moves_a_flow_on_keeps_the_next_question(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    mock_session.add_object(user_with_settings, "tg_user_id")
+    monkeypatch.setattr(confirm, "load_target", mock.AsyncMock(return_value=user_with_settings))
+    routing_app.bot_data[BOT_CONFIG_KEY] = create_bot_config([tg_user.id])
+    conversation = conversation_for(GrantHandlerId.GRANT_CONVERSATION)
+    conversation._conversations[CONVERSATION_KEY] = ConversationGrantState.AWAITING_LEVEL
+    level = UpdateRequest(callback_query=cb.SET_GRANT_LEVEL.with_level(user_with_settings.db_id, 1))
+
+    first = await process(routing_app, level, tg_chat, tg_user)
+    second = await process(routing_app, level, tg_chat, tg_user)
+
+    assert len(views_sent_for(first)) == 1
+    assert conversation._conversations.get(CONVERSATION_KEY) == ConversationGrantState.AWAITING_CONFIRMATION
+    assert views_sent_for(second) == []
+
+
+async def test_cancel_after_answering_the_question_says_it_was_answered(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+):
+    """The message ended the flow, so the question still shows its Cancel and no result, even when an
+    earlier question in the same message was cancelled a moment before."""
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    edit = UpdateRequest(callback_query=cb.EDIT_MEETING_TITLE.with_id(meeting.db_id))
+    cancel = UpdateRequest(callback_query=cb.EDIT_MEETING_CANCEL.with_id(meeting.db_id))
+    for request in (edit, cancel, edit, UpdateRequest(message_text="A better title")):
+        await process(routing_app, request, tg_chat, tg_user)
+
+    late = await process(routing_app, cancel, tg_chat, tg_user)
+
+    answered = CommonMessages.STALE_CANCEL_ALERT.rich(lang=user_with_settings.lang)
+    assert views_sent_for(late) == [MitupView(message=answered, menu=[])]
 
 
 async def test_a_new_name_replaces_the_one_being_confirmed(

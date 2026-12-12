@@ -23,14 +23,14 @@ async def answer_stale_conversation_button(context: TMitupContext, update: Updat
     takes the unusable buttons off the screen. Conversation prompts only ever live in the bot's
     own chat, so the message is always ours to replace.
 
-    A repeat of the tap that ended the flow is only answered: its message already shows the outcome.
+    A second press of the button the flow handled last is only answered: its message already shows the outcome.
 
     Delivery is best-effort: the tapped message may be gone or no longer editable, and an
     exception raised here would put the invocation on the fault path this answer exists to
     keep it off.
     """
     try:
-        if context.repeats_flow_ending_tap(guards.callback_query(update)):
+        if context.repeats_last_flow_tap(guards.callback_query(update)):
             await context.api.answer_callback_query(update=update)
             log.info(STALE_CONVERSATION_EVENT, outcome="outcome_screen_kept")
             return

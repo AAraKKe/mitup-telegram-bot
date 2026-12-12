@@ -60,7 +60,7 @@ class ContextId(CamelCaseStrEnum):
 
 
 REPEATED_TAP_SECONDS = 5
-"""How long after a flow ended a second press of the button that ended it counts as the same tap.
+"""How long after a flow handled a button press a second press of that button counts as the same tap.
 
 A press made while the first one was being handled is handled right after it, so this only has to
 cover the result reaching the phone and a finger already on its way. A press later than that means
@@ -69,8 +69,8 @@ the button is still on the screen, and its message has to be replaced.
 
 
 @dataclass(frozen=True)
-class FlowEndingTap:
-    """The button press that ended this person's last flow."""
+class FlowTap:
+    """The last button press that one of this person's flows handled."""
 
     message_id: int
     callback_data: str
@@ -106,7 +106,7 @@ class MitupUserData:
 
     registry: dict[ContextId, ContextData] = field(default_factory=dict)
     active_context: ContextId | None = None
-    flow_ending_tap: FlowEndingTap | None = None
+    last_flow_tap: FlowTap | None = None
 
     def remove_context(self, context: ContextId):
         self.registry.pop(context, None)
@@ -350,17 +350,17 @@ class MitupContext(
             return False
         return query.message.message_id == self.user_data.screen_message_id(context)
 
-    def store_flow_ending_tap(self, query: CallbackQuery):
+    def store_flow_tap(self, query: CallbackQuery):
         if self.user_data is None or query.message is None or query.data is None:  # pragma: no cover
             return
-        self.user_data.flow_ending_tap = FlowEndingTap(query.message.message_id, query.data, time.monotonic())
+        self.user_data.last_flow_tap = FlowTap(query.message.message_id, query.data, time.monotonic())
 
-    def repeats_flow_ending_tap(self, query: CallbackQuery) -> bool:
-        """Whether `query` presses again, within `REPEATED_TAP_SECONDS`, the button that ended this
-        person's last flow."""
+    def repeats_last_flow_tap(self, query: CallbackQuery) -> bool:
+        """Whether `query` presses again, within `REPEATED_TAP_SECONDS`, the button this person's flow
+        handled last."""
         if self.user_data is None or query.message is None:  # pragma: no cover
             return False
-        tap = self.user_data.flow_ending_tap
+        tap = self.user_data.last_flow_tap
         return (
             tap is not None
             and (tap.message_id, tap.callback_data) == (query.message.message_id, query.data)

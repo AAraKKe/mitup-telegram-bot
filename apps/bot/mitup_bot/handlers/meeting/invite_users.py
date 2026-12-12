@@ -88,11 +88,7 @@ def only_when(
             if not acts(context, query):
                 await answer_stale_conversation_button(context, update)
                 return None
-            # A handler that raises ends the flow too, on the screen its error is answered with.
-            try:
-                return await handler(update, context)
-            finally:
-                context.store_flow_ending_tap(query)
+            return await handler(update, context)
 
         return guarded
 

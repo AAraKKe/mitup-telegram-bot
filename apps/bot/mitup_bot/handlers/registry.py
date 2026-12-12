@@ -310,6 +310,8 @@ class SoleConversationHandler(ConversationHandler[MitupContext]):
 
     PTB gives an update to the first match in a group, so a second live conversation would take this
     one's text; ending them after the handler ran keeps the current flow when this one refuses to open.
+
+    It also remembers the button press it handled last, which is how a second press of it is recognised.
     """
 
     __slots__ = ()
@@ -321,6 +323,8 @@ class SoleConversationHandler(ConversationHandler[MitupContext]):
         try:
             return await super().handle_update(update, application, check_result, context)
         finally:
+            if update.callback_query is not None:
+                context.store_flow_tap(update.callback_query)
             if self._get_key(update) in self._conversations:
                 context.end_conversations(keep=self)
 
