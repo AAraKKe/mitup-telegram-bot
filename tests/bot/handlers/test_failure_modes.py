@@ -2192,6 +2192,7 @@ async def test_callback_answers_a_caller_with_no_account(
         # The tapped screen is replaced by the notice alone: every button on it resolves through the
         # missing row and would be answered with this same notice.
         context.api.assert_edit_message_called(update, notice)
+        context.api.assert_answer_callback_query_called(update, text="", show_alert=False)
         context.api.assert_send_message_not_called()
     else:
         context.api.assert_send_message_called(update, notice)

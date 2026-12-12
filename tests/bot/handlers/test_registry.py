@@ -406,6 +406,19 @@ async def test_a_legacy_button_in_the_bot_chat_is_replaced_by_the_old_version_no
     metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
 
 
+async def test_a_legacy_notice_replaces_the_screen_when_the_tap_answer_is_refused(
+    app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient
+):
+    """The notice is what the caller is left with, so a refused answer must not take it along."""
+    update = legacy_callback_update(LEGACY_MENU_BUTTON)
+    context = build_context(update, app, metrics=metrics_client)
+    context.api.mock_method("answer_callback_query").side_effect = BadRequest("Query is too old")
+
+    await WRAPPED_FALLBACK(update, context)
+
+    context.api.assert_edit_message_called(update, old_version_notice(TranslationEngine.FALLBACK_LANG))
+
+
 async def test_a_legacy_button_tapped_outside_the_bot_chat_is_answered_with_an_alert(
     app: StubMitupApp,
     mock_session: MockDbSession,
@@ -625,6 +638,20 @@ async def test_a_stale_notice_that_cannot_be_delivered_never_becomes_a_fault(
     assert failures[0]["reason"] == "stale_buttons_notice_undeliverable"
     assert [entry for entry in logs if entry["event"] == "Answered a stale conversation button"] == []
     metrics.assert_emitted(name=MetricKey.FAULT, value=0, times=1)
+
+
+async def test_the_stale_notice_replaces_the_prompt_when_the_tap_answer_is_refused(
+    app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient
+):
+    """The main menu is what takes the dead buttons off the screen, so a refused answer must not
+    take it along."""
+    update = legacy_callback_update(STALE_CONVERSATION_BUTTON)
+    context = build_context(update, app, metrics=metrics_client)
+    context.api.mock_method("answer_callback_query").side_effect = BadRequest("Query is too old")
+
+    await WRAPPED_FALLBACK(update, context)
+
+    context.api.assert_edit_message_called(update, stale_buttons_screen(TranslationEngine.FALLBACK_LANG))
 
 
 async def test_the_stale_notice_follows_the_language_stored_on_the_caller_account(

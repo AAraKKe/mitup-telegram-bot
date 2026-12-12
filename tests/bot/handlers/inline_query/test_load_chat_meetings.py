@@ -43,6 +43,9 @@ async def test_load_chat_meetings_edits_with_switch_button(
         update=handler_context.update,
         view=expected_view(user_with_settings.lang),
     )
+    # The tap is answered, which is what stops the button loading.
+    assert handler_context.update.callback_query is not None
+    context.bot.answer_callback_query.assert_awaited_once_with(handler_context.update.callback_query.id)
 
 
 @pytest.mark.parametrize(

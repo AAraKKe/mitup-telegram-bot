@@ -614,6 +614,6 @@ async def test_action_on_inactive_meeting_shows_finished_message(
         ),
     )
 
-    # No join/leave operation was performed
-    context.api.assert_method_just_called("answer_callback_query", times=0)
+    # The tap is answered once with no text, and no join/leave operation was performed
+    context.api.assert_answer_callback_query_called(handler_context.update, text="", show_alert=False)
     context.api.assert_method_just_called("update_meeting_messages", times=0)

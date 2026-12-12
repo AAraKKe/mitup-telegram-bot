@@ -186,7 +186,7 @@ The class is matched exactly on both paths: every other `GuardError` subclass ou
 
 A row that no longer resolves is the normal end of the data-deletion and user-cleanup runs, not a code fault, and every button its owner is still holding goes through it. `handle_user_not_found()` answers it, the branch classifies the invocation as `FAULT=0`, and it mints no counter of its own — the occurrence is recorded on the log plane, under the constant event name `Rejected interaction from unregistered user` with `reason="user_row_not_found"`.
 
-A callback query has its screen replaced by `CommonMessages.ACCOUNT_NOT_FOUND` with **no keyboard** — every button on the replaced screen resolves through the missing row and would be answered with this same notice, so the only way forward is the `/start` the text names. Any other update in that chat gets the notice as a fresh reply.
+A callback query has its screen replaced by `CommonMessages.ACCOUNT_NOT_FOUND` with **no keyboard**: every button on the replaced screen resolves through the missing row and would be answered with this same notice, so the only way forward is the `/start` the text names. The tap is also answered, with no text (see [Replacing a tapped screen](#replacing-a-tapped-screen)), so the button stops loading. Any other update in that chat gets the notice as a fresh reply.
 
 #### Anywhere else — a genuine fault
 
@@ -195,6 +195,14 @@ Every other surface serves an unregistered caller itself (joining registers them
 The caller is answered like any other fault outside the bot chat, by `answer_outside_bot_chat()`. The stored language went with the row, so the alert renders in the locale `unregistered_caller_lang()` maps the client's `language_code` onto, the same normalization registration uses.
 
 Delivery is best-effort on both paths, as everywhere else in this module.
+
+### Replacing a tapped screen
+
+A handler that raises skips the registry's automatic answer, so the error handler is the only thing that can stop a tapped button's spinner. Every branch that puts a new screen where the tapped one was goes through `replace_tapped_screen()`, which answers the tap with no text (`answer_tap_silently()`: an empty, non-alert answer, because the new screen already says what happened and an alert would repeat it and ask to be dismissed) and delivers the screen **at the same time**. The answer can be retried for many seconds, so it never delays the screen. Each has its own failure handling: a refused answer is logged under `tap_answer_undeliverable` and swallowed, and a refused replacement propagates to the caller's best-effort `try` once the answer has finished.
+
+A message Telegram no longer gives the bot (an inaccessible message, with no `effective_message`) cannot be edited. In the bot's own chat the screen is sent as a new message instead; anywhere else the edit is attempted and fails as before. `send_guard_notification()` sends a new message either way and calls `answer_tap_silently()` first, so a refused answer never takes the menu along. The stale-conversation and legacy-callback notices use `replace_tapped_screen()` too.
+
+The branches that answer with an alert instead (pending deletion, unreachable caller, a denied shared tap, every fault outside the bot chat) already stop the spinner and never call it.
 
 ### Meeting guard rejections
 
@@ -206,7 +214,7 @@ For the bot-chat rejections the reply shape comes from the update, not from the 
 
 | Update | Reply |
 |---|---|
-| callback query | `edit_message` — the screen the button sits on is replaced |
+| callback query | `edit_message`: the screen the button sits on is replaced, after the tap is answered silently |
 | message | `send_message` — there is no message of ours to replace |
 
 A bot-chat rejection arriving from outside the bot chat (a group card, an inline card, an inline query, a

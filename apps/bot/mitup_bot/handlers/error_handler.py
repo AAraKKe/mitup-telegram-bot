@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from typing import Any
@@ -37,6 +38,7 @@ from mitup_bot.monitoring import MetricKey
 from mitup_bot.monitoring.units import MetricUnit
 from mitup_bot.translations import TranslationEngine, locale_for_language_code
 from mitup_bot.utils.messages import CommonMessages, MeetingDisplayMessages, PrivacyMessages
+from mitup_bot.utils.rich_message import RichContent
 from mitup_bot.views import MitupView, RenderContext, factory
 
 console = Console()
@@ -192,13 +194,43 @@ def unregistered_caller_lang(update: Update) -> str:
     return locale_for_language_code(tg_user.language_code if tg_user is not None else None)
 
 
+async def answer_tap_silently(context: TMitupContext, update: Update):
+    """Stop the spinner on a tapped button whose screen is being replaced, with no text of its own.
+
+    The replacement already says what happened, so an alert on top would only repeat it and ask to
+    be dismissed. It is best-effort and independent of the replacement: a refused answer must not
+    keep the screen from being replaced, and the other way round.
+    """
+    try:
+        await context.api.answer_callback_query(update=update, text="", show_alert=False)
+    except Exception:
+        log.warning("Failed to answer the tapped button", exc_info=True, reason="tap_answer_undeliverable")
+
+
+async def replace_tapped_screen(context: TMitupContext, update: Update, view: MitupView | RichContent):
+    """Put `view` where the tapped button was and stop its spinner, side by side, so a slow answer never
+    delays the screen and neither failure affects the other.
+
+    A message Telegram no longer gives the bot cannot be edited, so in the bot's own chat the screen goes
+    out as a new message.
+    """
+    answer = asyncio.create_task(answer_tap_silently(context, update))
+    try:
+        if update.effective_message is None and guards.in_bot_chat(update):
+            await context.api.send_message(update=update, view=view)
+        else:
+            await context.api.edit_message(update=update, view=view)
+    finally:
+        await answer
+
+
 async def handle_user_not_found(context: TMitupContext, update: Update):
     """Tell a caller in the bot's own chat how to get their account back, and touch nothing else.
 
     There is no account to act on, so no state is read or written. A tapped screen is replaced by
-    the notice alone: every button on it resolves through the missing row and would be answered with
-    this same notice, so the only way forward is the /start the text names. A message update has no
-    screen of ours to replace, so the notice arrives as a fresh reply.
+    the notice alone and the tap is answered silently: every button on it resolves through the missing
+    row and would be answered with this same notice, so the only way forward is the /start the text
+    names. A message update has no screen of ours to replace, so the notice arrives as a fresh reply.
 
     Delivery is best-effort like ``notify_guard_error``: a failure here must not escape as a second
     fault.
@@ -208,7 +240,7 @@ async def handle_user_not_found(context: TMitupContext, update: Update):
     try:
         notice = CommonMessages.ACCOUNT_NOT_FOUND.rich(lang=unregistered_caller_lang(update))
         if update.callback_query is not None:
-            await context.api.edit_message(update=update, view=notice)
+            await replace_tapped_screen(context, update, notice)
         else:
             await context.api.send_message(update=update, view=notice)
     except Exception:
@@ -342,9 +374,10 @@ async def deliver_shared_meeting_answer(context: TMitupContext, update: Update, 
         if isinstance(error, SharedMeetingFinishedError)
         else MeetingDisplayMessages.DELETED_BANNER
     )
-    await context.api.edit_message(
-        update=update,
-        view=MitupView(message=banner.rich(lang=error.lang), menu=shared_banner_keyboard(update, error.lang)),
+    await replace_tapped_screen(
+        context,
+        update,
+        MitupView(message=banner.rich(lang=error.lang), menu=shared_banner_keyboard(update, error.lang)),
     )
 
 
@@ -361,7 +394,7 @@ async def deliver_meeting_access_screen(context: TMitupContext, update: Update, 
 
     view = meeting_access_view(error, RenderContext(lang=error.lang, is_admin=guards.is_admin(update, context)))
     if update.callback_query is not None:
-        await context.api.edit_message(update=update, view=view)
+        await replace_tapped_screen(context, update, view)
     else:
         await context.api.send_message(update=update, view=view)
 
@@ -456,7 +489,7 @@ async def send_guard_notification(context: TMitupContext, update: Update, lang: 
         message=message.rich(lang=lang),
     )
     if update.callback_query is not None:
-        await context.api.answer_callback_query(update=update, text="", show_alert=False)
+        await answer_tap_silently(context, update)
     await context.api.send_message(update=update, view=view)
 
 

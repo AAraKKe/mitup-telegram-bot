@@ -7,7 +7,7 @@ from mitup_bot.models.users import UserStatus
 from mitup_bot.utils.messages import CommonMessages
 from mitup_bot.views import RenderContext, factory
 
-from .error_handler import stored_caller, unregistered_caller_lang
+from .error_handler import replace_tapped_screen, stored_caller, unregistered_caller_lang
 
 log = structlog.get_logger(__name__)
 
@@ -35,8 +35,7 @@ async def answer_stale_conversation_button(context: TMitupContext, update: Updat
             onboarded=caller is None or caller.status is UserStatus.MEMBER,
             message=CommonMessages.STALE_BUTTONS_NOTICE.rich(lang=lang),
         )
-        await context.api.answer_callback_query(update=update, text="", show_alert=False)
-        await context.api.edit_message(update=update, view=view)
+        await replace_tapped_screen(context, update, view)
     except Exception:
         log.warning(
             "Failed to deliver the stale-buttons notice to the user",

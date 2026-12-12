@@ -303,7 +303,7 @@ async def test_leave_on_a_reminder_of_a_finished_meeting_shows_the_finished_bann
             message=MeetingDisplayMessages.FINISHED_BANNER.rich(lang=lang), menu=factory.main_menu_back_rows(lang)
         ),
     )
-    context.api.assert_method_just_called("answer_callback_query", times=0)
+    context.api.assert_answer_callback_query_called(handler_context.update, text="", show_alert=False)
     context.api.assert_update_meeting_messages_not_called()
     assert stranger_meeting.joined_links == [participant_link]
     metrics.assert_not_emitted(name=MetricKey.UNAUTHORIZED_MEETING_CALLBACK)

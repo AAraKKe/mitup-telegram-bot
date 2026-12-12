@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 
 import pytest
@@ -259,7 +260,9 @@ async def test_user_not_found_replaces_the_bot_chat_screen_without_a_keyboard(
     app: StubMitupApp, mock_session: MockDbSession, metrics_client: MetricsClient, metrics: MetricAssertions
 ):
     """The tapped screen becomes the notice alone: with no account row, every button on it would
-    raise `UserNotFound` again, so the only way forward is the /start the text names."""
+    raise `UserNotFound` again, so the only way forward is the /start the text names. The tap is
+    answered once with no text, since the notice already says what happened, so the button stops
+    loading."""
     context = build_callback_context(app, metrics_client)
 
     outcome = await error_handler.handler(context, UserNotFound(DEFAULT_USER_ID), Env.PROD)
@@ -270,7 +273,7 @@ async def test_user_not_found_replaces_the_bot_chat_screen_without_a_keyboard(
     )
     delivered = context.api.call_args("edit_message").kwargs["view"]
     assert isinstance(delivered, RichContent), "bare content is what leaves the replacement keyboard-free"
-    context.api.assert_method_just_called("answer_callback_query", times=0)
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
     assert outcome == FaultOutcome(0)
     metrics.assert_not_emitted(name=MetricKey.FAULT, value=1)
 
@@ -332,6 +335,8 @@ async def test_user_not_found_suppresses_delivery_failures(
         outcome = await error_handler.handler(context, UserNotFound(DEFAULT_USER_ID), Env.PROD)
     await context.metrics.flush()
 
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
+
     swallowed = next(
         entry for entry in logs if entry["event"] == "Failed to deliver the missing-account notice to the user"
     )
@@ -339,6 +344,68 @@ async def test_user_not_found_suppresses_delivery_failures(
     assert swallowed["reason"] == "account_notice_undeliverable"
     assert outcome == FaultOutcome(0)
     metrics.assert_not_emitted(name=MetricKey.FAULT, value=1)
+
+
+async def test_user_not_found_replaces_the_screen_when_the_tap_answer_is_refused(
+    app: StubMitupApp, mock_session: MockDbSession
+):
+    """A refused answer is logged and does not keep the notice from replacing the screen."""
+    context = build_callback_context(app)
+    context.api.mock_method("answer_callback_query").side_effect = TelegramError("answer failed")
+
+    with capture_logs() as logs:
+        outcome = await error_handler.handler(context, UserNotFound(DEFAULT_USER_ID), Env.PROD)
+
+    context.api.assert_edit_message_called(
+        context.telegram_update, CommonMessages.ACCOUNT_NOT_FOUND.rich(lang=TranslationEngine.FALLBACK_LANG)
+    )
+    refused = next(entry for entry in logs if entry["event"] == "Failed to answer the tapped button")
+    assert refused["log_level"] == "warning"
+    assert refused["reason"] == "tap_answer_undeliverable"
+    assert outcome == FaultOutcome(0)
+
+
+async def test_the_screen_does_not_wait_for_a_slow_tap_answer(app: StubMitupApp, mock_session: MockDbSession):
+    """The answer can be retried for many seconds, so the notice goes out while it is still pending.
+
+    The answer here finishes only after the edit has been made. Awaited first, it would time out
+    waiting for an edit that never starts, and the log would not show the edit ahead of it.
+    """
+    context = build_callback_context(app)
+    edited = asyncio.Event()
+    order: list[str] = []
+
+    async def slow_answer(**kwargs: object):
+        await asyncio.wait_for(edited.wait(), timeout=1)
+        order.append("answered")
+
+    async def edit(**kwargs: object):
+        order.append("edited")
+        edited.set()
+
+    context.api.mock_method("answer_callback_query").side_effect = slow_answer
+    context.api.mock_method("edit_message").side_effect = edit
+
+    await error_handler.handler(context, UserNotFound(DEFAULT_USER_ID), Env.PROD)
+
+    assert order == ["edited", "answered"]
+
+
+@pytest.mark.filterwarnings("ignore:.*InaccessibleMessage.*:telegram.warnings.PTBUserWarning")
+async def test_user_not_found_on_an_inaccessible_message_sends_the_notice_as_a_new_message(
+    app: StubMitupApp, mock_session: MockDbSession
+):
+    """A message Telegram no longer gives the bot cannot be edited, so in the bot chat the notice is
+    sent as a new one; the tap is still answered."""
+    context = build_inaccessible_message_tap_context(app)
+
+    await error_handler.handler(context, UserNotFound(DEFAULT_USER_ID), Env.PROD)
+
+    notice = CommonMessages.ACCOUNT_NOT_FOUND.rich(lang=TranslationEngine.FALLBACK_LANG)
+    # The typed helper requires an `effective_message`, which this update lacks; the real send only needs the chat.
+    context.api.mock_method("send_message").assert_awaited_once_with(update=context.telegram_update, view=notice)
+    context.api.assert_edit_message_not_called()
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
 
 
 # --- Unreachable-user handling in the bot's own chat ---
@@ -925,6 +992,19 @@ async def test_rejection_without_a_flow_context_renders_the_screen_unchanged(
     context.api.assert_edit_message_called(context.telegram_update, plain_view)
 
 
+async def test_meeting_rejection_on_a_tap_answers_it_silently_as_the_screen_is_replaced(
+    app: StubMitupApp, mock_session: MockDbSession
+):
+    """The rejection screen says what happened, so the tap is answered once with no text."""
+    context = build_callback_context(app)
+    error = MeetingGoneError(meeting_id=7, action="Show meeting", user_db_id=1, lang="en")
+
+    await error_handler.handler(context, error, Env.PROD)
+
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
+    context.api.assert_method_just_called("edit_message", times=1)
+
+
 async def test_flow_context_renders_in_the_language_the_rejection_carries(
     app: StubMitupApp, mock_session: MockDbSession
 ):
@@ -966,6 +1046,7 @@ async def test_shared_meeting_gone_replaces_the_card(context: StubMitupContext, 
     outcome = await error_handler.handler(context, error, Env.PROD)
     await context.metrics.flush()
 
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
     context.api.assert_edit_message_called(
         context.telegram_update,
         MitupView(
@@ -986,6 +1067,7 @@ async def test_shared_meeting_finished_replaces_the_card_with_the_finished_banne
     await error_handler.handler(context, error, Env.PROD)
     await context.metrics.flush()
 
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
     context.api.assert_edit_message_called(
         context.telegram_update,
         MitupView(
@@ -1024,6 +1106,7 @@ async def test_shared_banner_carries_no_keyboard_outside_the_bot_chat(
 
     await error_handler.handler(context, error, Env.PROD)
 
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
     context.api.assert_edit_message_called(context.telegram_update, MitupView(message=banner.rich(lang="en"), menu=[]))
 
 
@@ -1036,6 +1119,7 @@ async def test_shared_banner_offers_the_main_menu_in_the_bot_chat(
 
     await error_handler.handler(context, error, Env.PROD)
 
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
     context.api.assert_edit_message_called(
         context.telegram_update,
         MitupView(message=banner.rich(lang="en"), menu=factory.main_menu_back_rows("en")),
@@ -1052,6 +1136,7 @@ async def test_shared_banner_carries_no_keyboard_on_an_inline_card(
 
     await error_handler.handler(context, error, Env.PROD)
 
+    context.api.assert_answer_callback_query_called(context.telegram_update, text="", show_alert=False)
     context.api.assert_edit_message_called(context.telegram_update, MitupView(message=banner.rich(lang="en"), menu=[]))
 
 
@@ -1421,6 +1506,24 @@ async def test_fault_on_a_tap_on_an_inaccessible_bot_chat_message_redirects_to_t
     # The typed helper requires an `effective_message`, which this update lacks; the real send only needs the chat.
     context.api.mock_method("send_message").assert_awaited_once_with(update=context.telegram_update, view=expected_view)
     assert outcome == TIMED_OUT_OUTCOME
+
+
+async def test_fault_in_the_bot_chat_still_sends_the_menu_when_the_tap_answer_is_refused(
+    app: StubMitupApp, mock_session: MockDbSession
+):
+    """The menu is the message the caller is left with, so a refused answer must not take it along."""
+    context = build_callback_context(app)
+    context.api.mock_method("answer_callback_query").side_effect = TelegramError("answer failed")
+
+    await error_handler.handler(context, TimedOut(), Env.PROD)
+
+    fallback = TranslationEngine.FALLBACK_LANG
+    context.api.assert_send_message_called(
+        context.telegram_update,
+        factory.main_menu_view(
+            RenderContext(lang=fallback), message=CommonMessages.UNEXPECTED_ERROR.rich(lang=fallback)
+        ),
+    )
 
 
 @pytest.mark.parametrize(

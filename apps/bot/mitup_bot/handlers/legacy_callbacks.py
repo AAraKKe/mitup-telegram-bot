@@ -9,7 +9,7 @@ from mitup_bot.utils import callbacks as cb
 from mitup_bot.utils.messages import ButtonMessages, CommonMessages
 from mitup_bot.views import MitupView
 
-from .error_handler import stored_lang, unregistered_caller_lang
+from .error_handler import replace_tapped_screen, stored_lang, unregistered_caller_lang
 
 log = structlog.get_logger(__name__)
 
@@ -76,8 +76,7 @@ async def deliver_legacy_notice(context: TMitupContext, update: Update):
     """
     lang = await legacy_caller_lang(update)
     if guards.in_bot_chat(update):
-        await context.api.answer_callback_query(update=update, text="", show_alert=False)
-        await context.api.edit_message(update=update, view=legacy_notice_view(lang))
+        await replace_tapped_screen(context, update, legacy_notice_view(lang))
         return
 
     await context.api.answer_callback_query(
