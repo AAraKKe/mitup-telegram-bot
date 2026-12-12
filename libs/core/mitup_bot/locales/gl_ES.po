@@ -577,6 +577,9 @@ msgstr "Esta quedada xa comezou e a súa lista de asistentes está bloqueada."
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Engadir á lista de convidados</b>\n\nPor favor, contesta co nome da persoa que queres engadir."
 
+msgid "MeetingInviteMessages.NAME_TOO_LONG"
+msgstr "Ese nome ten ${length} caracteres, por enriba do límite de ${limit}. Envíame un máis curto."
+
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Confirmar convite</b>\n\nSeguro que queres engadir <b>${name}</b> á quedada <b>${meeting_title}</b>?"
 
@@ -1077,6 +1080,9 @@ msgstr "📨 Difusión"
 
 msgid "CommonMessages.STALE_BUTTONS_NOTICE"
 msgstr "Estes botóns son dunha mensaxe antiga e xa non lembro que estabamos a facer aí. Convertín esta mensaxe no menú principal, así podes continuar desde aquí."
+
+msgid "CommonMessages.STALE_BUTTONS_BEFORE_SETUP"
+msgstr "Estes botóns son dunha mensaxe antiga e xa non lembro que estabamos a facer aí."
 
 msgid "AdminMessages.BUTTON_SUPPORTER_GRANTS"
 msgstr "🎁 Vantaxes de Host"

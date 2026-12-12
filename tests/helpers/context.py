@@ -13,6 +13,7 @@ from tests.helpers.handler_context import HandlerContext
 from tests.helpers.monitoring import make_test_metrics_client
 
 from .api import MockApi
+from .constants import DEFAULT_MESSAGE_ID
 from .types import StubMitupApp, StubMitupContext
 
 
@@ -48,6 +49,8 @@ def build_context(
     for context_id, meeting_id in (with_meeting_id or {}).items():
         assert context.user_data is not None
         context.user_data.store_meeting_id(context_id, meeting_id)
+        # The flow's latest screen is the message the default update fixtures tap.
+        context.user_data.store_screen(context_id, DEFAULT_MESSAGE_ID)
 
     return cast(StubMitupContext, context)
 

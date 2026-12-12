@@ -8,6 +8,7 @@ from mitup_bot import guards
 from mitup_bot.db import with_session
 from mitup_bot.handler_id import HandlerId
 from mitup_bot.mitup_types import TMitupContext
+from mitup_bot.models.users import UserStatus
 from mitup_bot.views import factory
 
 from .personal_filters import RichMessageFilter
@@ -47,12 +48,13 @@ async def filter_messages_without_text(session: AsyncSession, update: Update, co
 async def rich_message_handler(session: AsyncSession, update: Update, context: TMitupContext):
     # The idle rich-message path: each conversation binds its own rich fallback and conversation
     # handlers sort first in the group, so this global handler fires only when no conversation is
-    # active. Reply with the not-supported notice on top of the main menu so the user is never
-    # stranded, and clear any leftover user data.
+    # active. Reply with the not-supported notice on top of the main menu, or of the way into setup,
+    # so the user is never stranded, and clear any leftover user data.
     user = await guards.current_user(update, session)
     ctx = guards.render_context(user, update, context)
     context.clean_all_user_data(reason="idle_rich_message")
-    await reply_rich_message_not_supported(
-        ctx, update, context, factory.main_menu_view(ctx, counts=await user.meeting_counts(session))
+    view = factory.landing_view(
+        ctx, onboarded=user.status is UserStatus.MEMBER, counts=await user.meeting_counts(session)
     )
+    await reply_rich_message_not_supported(ctx, update, context, view)
     return None

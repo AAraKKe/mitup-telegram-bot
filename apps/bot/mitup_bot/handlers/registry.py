@@ -192,11 +192,10 @@ def callback_with_metrics(
                         original_error_type=error_type,
                     )
                     raise
-                # No flow survives a handled error: the error handler leaves the user on a screen
-                # that navigates elsewhere, so no conversation state may stay live behind it.
-                # `None` would mean "keep the current state" to PTB and strand the user in a state
-                # whose context data is already gone. PTB ignores the value outside conversations.
-                return_value = ConversationHandler.END
+                # An error in the bot's chat leaves the user on a screen that navigates elsewhere, so
+                # no flow may stay live behind it. One in any other chat is answered there, and `None`
+                # keeps the flow open in the bot's chat as it is.
+                return_value = ConversationHandler.END if guards.in_bot_chat(update) else None
             finally:
                 # Exactly one dimensionless FAULT per invocation, whichever way the callback left —
                 # the handler identity rides as an EMF property, not a dimension. The fault-rate

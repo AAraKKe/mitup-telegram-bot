@@ -54,11 +54,25 @@ the patterns of the unbound registrations — the set derives from the registrat
 new conversation button is covered without touching the fallback. The tap is answered by
 `stale_conversation.answer_stale_conversation_button`: the prompt is replaced by the main menu with
 `CommonMessages.STALE_BUTTONS_NOTICE` as its context line (which is what takes the unusable buttons
-off the screen), the query is answered empty to clear the spinner, and the invocation closes on
+off the screen), or by the setup offer with `STALE_BUTTONS_BEFORE_SETUP` for a caller who has not set
+the bot up, the query is answered empty to clear the spinner, and the invocation closes on
 `FAULT=0` with one info line, `Answered a stale conversation button` — the line the
 "Mitup/Bot/Stale conversation buttons" saved query counts. Conversation prompts only exist in the
 bot's own chat, so there is no group branch; language resolution and best-effort delivery follow the
 legacy path above.
+
+The line's `outcome` is `prompt_replaced` there and `outcome_screen_kept` for a second press of the
+button that ended a flow: `context.repeats_flow_ending_tap` recognises it by message and callback
+data for `REPEATED_TAP_SECONDS`, and the query is only answered, because that message already shows
+the result. `stale_cancel` does the same. A later press means the result never replaced the button, so
+it gets the stale answer. A flow takes part by calling `context.store_flow_ending_tap` once its handler
+is done, whether it returned or raised.
+
+A button that acts on what the last message showed, such as the invite's Confirm, only works on that
+message: the flow stores it with `context.store_screen` and checks `context.on_current_screen`. An older
+screen gets the stale answer and the open flow stays. The message id comes from Telegram, so wrong
+callback data on the current screen is still a forged callback and is refused and counted as one. A
+button that means the same on every screen of the flow, such as its Cancel, works on all of them.
 
 Anything else raises `UnboundCallbackError`. Every *globally bound* wire form this bot renders is
 covered by a handler and the conversation-scoped ones by the branch above, so data that matched

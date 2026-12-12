@@ -1,41 +1,47 @@
 import datetime as dt
+import functools
 import logging
+from collections.abc import Callable
 
 import structlog
 from sqlmodel.ext.asyncio.session import AsyncSession
-from telegram import Update
-from telegram.ext import ConversationHandler, filters
+from telegram import CallbackQuery, Update
+from telegram.ext import ApplicationHandlerStop, ConversationHandler, filters
 
-from mitup_bot import bot_links, guards, invite_link, views
+from mitup_bot import bot_links, guards, invite_link, limits, views
 from mitup_bot.acquisition import INVITE_KIND
 from mitup_bot.callback_data import CallbackData
 from mitup_bot.custom_context import ContextId
 from mitup_bot.db import racy_flush, with_session
 from mitup_bot.exceptions import UserPendingDeletion
 from mitup_bot.handlers import HandlersRegistry
-from mitup_bot.handlers.personal_filters import StartPayloadFilter
+from mitup_bot.handlers.personal_filters import RichMessageFilter, StartPayloadFilter
 from mitup_bot.handlers.registration_process.utils import get_or_create_onboarding_user
+from mitup_bot.handlers.stale_conversation import answer_stale_conversation_button
 from mitup_bot.handlers.start_payload import parse_start_payload
-from mitup_bot.mitup_types import TMitupContext
+from mitup_bot.handlers.utils import message_kind
+from mitup_bot.mitup_types import HandlerCallback, TMitupContext
 from mitup_bot.models import Meetup, User
 from mitup_bot.models.joined_users import JOINED_USERS_UNIQUE_CONSTRAINT
 from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring.metric_keys import Feature, MetricKey
 from mitup_bot.translations import locale_for_language_code
-from mitup_bot.utils import MeetingInviteMessages, MeetingJoinMessages
+from mitup_bot.utils import CommonMessages, MeetingInviteMessages, MeetingJoinMessages, PrivacyMessages
 from mitup_bot.utils import callbacks as cb
 from mitup_bot.utils.messages import MessageBase
+from mitup_bot.utils.rich_message import RichContent
 from mitup_bot.views import MitupView
 from mitup_bot.views import meeting as meeting_views
 from mitup_bot.views.factory import confirmation_view, landing_view, setup_offer_view
 from mitup_bot.views.meeting_text import title_content
 
-from .enums import ConversationInviteState, MeetingHandlerId
+from .enums import INVITE_LINK_CHECK_GROUP, ConversationInviteState, MeetingHandlerId
 
 log = structlog.get_logger(__name__)
 
 
 INVITE_LINK_EVENT = "Invite link handled"
+INVITE_NAME_REJECTED_EVENT = "Invite name rejected"
 
 
 def invitations_open(meeting: Meetup) -> bool:
@@ -66,30 +72,87 @@ def invitations_closed_message(
     return MeetingInviteMessages.INVITES_DISABLED if invitations_disabled else MeetingInviteMessages.MEETING_FULL
 
 
-async def enter_name_step(context: TMitupContext, user: User, meeting_id: int) -> ConversationInviteState:
-    """Ask the caller, in their private chat, for the name of the person to add."""
+def only_when(
+    acts: Callable[[TMitupContext, CallbackQuery], bool],
+) -> Callable[[HandlerCallback], HandlerCallback]:
+    """Run the handler only for a tap `acts` accepts; any other gets the stale-button answer and leaves
+    the open invite as it is.
+
+    Must wrap OUTSIDE `with_session`: the stale-button answer opens a session of its own.
+    """
+
+    def wrapper(handler: HandlerCallback) -> HandlerCallback:
+        @functools.wraps(handler)
+        async def guarded(update: Update, context: TMitupContext) -> object | None:
+            query = guards.callback_query(update)
+            if not acts(context, query):
+                await answer_stale_conversation_button(context, update)
+                return None
+            # A handler that raises ends the flow too, on the screen its error is answered with.
+            try:
+                return await handler(update, context)
+            finally:
+                context.store_flow_ending_tap(query)
+
+        return guarded
+
+    return wrapper
+
+
+def on_the_latest_screen(context: TMitupContext, query: CallbackQuery) -> bool:
+    """Confirming adds the last name sent, so only the screen showing that name may do it."""
+    return context.on_current_screen(ContextId.INVITE_USERS, query)
+
+
+def for_the_open_meeting(context: TMitupContext, query: CallbackQuery) -> bool:
+    """Canceling means the same on every screen of the open invite, however many it has sent."""
+    with context.meeting_id(ContextId.INVITE_USERS, ensure_clean=False) as meeting_id:
+        return cb.CANCEL_INVITE_USER.parse(context.match).id == meeting_id
+
+
+async def send_invite_screen(context: TMitupContext, user: User, view: MitupView):
+    """Send the invite's next screen, which from then on is the only one whose buttons act."""
+    message = await context.api.send_message_to_user(user=user, view=view)
+    assert message is not None, "outside write mode the message is sent at once and returned"
+    context.store_screen(ContextId.INVITE_USERS, message.message_id)
+
+
+async def enter_name_step(
+    context: TMitupContext, user: User, meeting_id: int, *, error: RichContent | None = None
+) -> ConversationInviteState:
+    """Ask the caller, in their private chat, for the name of the person to add, under what was wrong
+    with their last answer if anything."""
     view = views.factory.request_information_with_cancel_view(
         views.RenderContext(lang=user.lang),
         message=MeetingInviteMessages.PROMPT.rich(lang=user.lang),
         callback_data=cb.CANCEL_INVITE_USER.with_id(meeting_id),
     )
-    await context.api.send_message_to_user(user=user, view=view)
+    if error is not None:
+        view = view.with_context(error)
+    await send_invite_screen(context, user, view)
     context.store_meeting_id(ContextId.INVITE_USERS, meeting_id)
     return ConversationInviteState.NAME
 
 
-async def end_invitation(
+async def landing_with_reason(
     session: AsyncSession, update: Update, context: TMitupContext, user: User, reason: MessageBase
-) -> int:
-    """End the invite on one screen carrying *reason*: the main menu for a member, the way into setup for
-    anyone not onboarded yet. A tap has its screen replaced and a message gets a new one."""
-    context.clean_user_data([ContextId.INVITE_USERS])
-    view = landing_view(
+) -> MitupView:
+    """The main menu for a member, the way into setup for anyone not onboarded yet, carrying *reason*."""
+    return landing_view(
         guards.render_context(user, update, context),
         onboarded=user.status is UserStatus.MEMBER,
         message=reason.rich(lang=user.lang),
         counts=await user.meeting_counts(session),
     )
+
+
+async def end_invitation(
+    session: AsyncSession, update: Update, context: TMitupContext, user: User, reason: MessageBase
+) -> int:
+    """End the invite on the landing screen carrying *reason*. A tap has its screen replaced and a
+    message gets a new one."""
+    context.clean_user_data([ContextId.INVITE_USERS])
+    view = await landing_with_reason(session, update, context, user, reason)
     if update.callback_query is not None:
         await context.api.edit_message(update, view)
     else:
@@ -154,6 +217,72 @@ async def callback_query_invite_users(
     return await enter_name_step(context, user, meeting_id)
 
 
+async def invite_link_follower(session: AsyncSession, update: Update) -> User:
+    """Who followed the link. The invite comes before setup, so a newcomer gets the row onboarding would
+    create, unfinished."""
+    if (member := await guards.member_user(update, session)) is not None:
+        return member
+    user, _ = await get_or_create_onboarding_user(session, update, INVITE_KIND)
+    return user
+
+
+@with_session
+async def refuse_invite_link(
+    session: AsyncSession, update: Update, context: TMitupContext, refusal: invite_link.InviteLinkRefusal
+):
+    user = await invite_link_follower(session, update)
+    # An expired link is the ordinary end of one; any other refusal is a link never valid for this user.
+    level = logging.INFO if refusal is invite_link.InviteLinkRefusal.EXPIRED else logging.WARNING
+    log.log(
+        level,
+        INVITE_LINK_EVENT,
+        user_id=user.db_id,
+        status=user.status.value,
+        outcome="refused",
+        reason=refusal.value,
+    )
+    view: MitupView | RichContent = PrivacyMessages.PENDING_DELETION_ALERT.rich(lang=user.lang)
+    if user.status is not UserStatus.DELETION_REQUESTED:
+        view = await landing_with_reason(session, update, context, user, MeetingInviteMessages.LINK_NOT_VALID)
+    await context.api.send_message_to_user(user, view)
+
+
+@HandlersRegistry.register_command(
+    MeetingHandlerId.INVITE_USERS_LINK_CHECK,
+    command="start",
+    filters=StartPayloadFilter(INVITE_KIND),
+    group=INVITE_LINK_CHECK_GROUP,
+)
+async def command_check_invite_link(update: Update, context: TMitupContext):
+    """Pass on the meeting the link opens, or refuse the link and claim its `/start`, so no open flow
+    takes it or ends on it.
+
+    The refusal is best-effort: an error leaving this handler would let the `/start` through.
+    """
+    tg_user = update.effective_user
+    assert tg_user is not None, "a private chat command always has a sender"
+    payload = parse_start_payload(context.args)
+    verdict = invite_link.verify_invite_token(
+        context.bot_config.token,
+        tg_user.id,
+        payload.token if payload is not None else None,
+        dt.datetime.now(dt.UTC),
+    )
+    if not isinstance(verdict, invite_link.InviteLinkRefusal):
+        context.verified_invite_meeting_id = verdict
+        return
+
+    try:
+        await refuse_invite_link(update, context, verdict)
+    except Exception:
+        log.warning(
+            "Failed to deliver the invite link refusal to the user",
+            exc_info=True,
+            reason="invite_link_refusal_undeliverable",
+        )
+    raise ApplicationHandlerStop
+
+
 @HandlersRegistry.register_command(
     MeetingHandlerId.INVITE_USERS_START_LINK,
     command="start",
@@ -164,37 +293,17 @@ async def callback_query_invite_users(
 async def command_start_invite_link(
     session: AsyncSession, update: Update, context: TMitupContext
 ) -> ConversationInviteState | int:
-    if (user := await guards.member_user(update, session)) is None:
-        # The invite comes before setup: a newcomer gets the row onboarding would create, unfinished.
-        user, _ = await get_or_create_onboarding_user(session, update, INVITE_KIND)
-        if user.status is UserStatus.DELETION_REQUESTED:
-            raise UserPendingDeletion(user.tg_user_id, user.lang)
+    user = await invite_link_follower(session, update)
+    if user.status is UserStatus.DELETION_REQUESTED:
+        raise UserPendingDeletion(user.tg_user_id, user.lang)
     context.clean_user_data([ContextId.INVITE_USERS])
 
-    payload = parse_start_payload(context.args)
-    verdict = invite_link.verify_invite_token(
-        context.bot_config.token,
-        user.tg_user_id,
-        payload.token if payload is not None else None,
-        dt.datetime.now(dt.UTC),
-    )
-    if isinstance(verdict, invite_link.InviteLinkRefusal):
-        # An expired link is the ordinary end of one; any other refusal is a link never valid for this user.
-        level = logging.INFO if verdict is invite_link.InviteLinkRefusal.EXPIRED else logging.WARNING
-        log.log(
-            level,
-            INVITE_LINK_EVENT,
-            user_id=user.db_id,
-            status=user.status.value,
-            outcome="refused",
-            reason=verdict.value,
-        )
-        return await end_invitation(session, update, context, user, MeetingInviteMessages.LINK_NOT_VALID)
-
+    meeting_id = context.verified_invite_meeting_id
+    assert meeting_id is not None, "the link check runs first and claims every link it refuses"
     # The link stands in for the card tap that minted it, which `guards.shared_meeting` authorized, so
     # only the meeting's own state is checked again.
     meeting = await guards.conversation_meeting(
-        session, user, verdict, "invite users to a meeting", flow_context=MeetingInviteMessages.FLOW_CONTEXT
+        session, user, meeting_id, "invite users to a meeting", flow_context=MeetingInviteMessages.FLOW_CONTEXT
     )
     if (closed_message := invitations_closed_message(meeting, "start_link", user.db_id)) is not None:
         return await end_invitation(session, update, context, user, closed_message)
@@ -256,11 +365,19 @@ async def abort_invitation(
 @HandlersRegistry.register_callback_query(
     MeetingHandlerId.INVITE_USERS_CANCEL_CALLBACK, callback_data=cb.CANCEL_INVITE_USER, bindable=False
 )
+@only_when(for_the_open_meeting)
 @with_session
 async def callback_query_cancel_invite_user(session: AsyncSession, update: Update, context: TMitupContext) -> int:
     return await abort_invitation(
         session, update, context, MeetingHandlerId.INVITE_USERS_CANCEL_CALLBACK, cb.CANCEL_INVITE_USER
     )
+
+
+async def reject_long_name(context: TMitupContext, user: User, meeting_id: int, length: int) -> ConversationInviteState:
+    limit = limits.GUEST_NAME_MAX_CHARS
+    log.info(INVITE_NAME_REJECTED_EVENT, user_id=user.db_id, reason="too_long", input_length=length, limit=limit)
+    error = MeetingInviteMessages.NAME_TOO_LONG.rich(lang=user.lang, length=length, limit=limit)
+    return await enter_name_step(context, user, meeting_id, error=error)
 
 
 @HandlersRegistry.register_message(
@@ -274,12 +391,14 @@ async def invite_users_name_message_handler(
 ) -> ConversationInviteState | int:
     user = await guards.current_user(update, session)
 
-    invited_user_name = guards.message(update).text
-    if invited_user_name is None:  # pragma: no cover
+    text = guards.message(update).text
+    if text is None:  # pragma: no cover
         # This should not happen due to the filter applied to the handler
         log.warning("Abandoned the invite flow", user_id=user.db_id, reason="empty_invited_user_name")
         context.put_feature_metric(Feature.INVITE_USERS, name=MetricKey.ERROR)
         return ConversationHandler.END
+    # The card gives each person one line, so a name sent over several is joined into one.
+    invited_user_name = " ".join(text.split())
 
     with context.meeting_id(ContextId.INVITE_USERS, ensure_clean=False) as meeting_id:
         # flow_context: the user is typing a name in the bot chat, so a meeting that stops resolving
@@ -294,6 +413,8 @@ async def invite_users_name_message_handler(
         )
         if (closed_message := invitations_closed_message(meeting, "name", user.db_id)) is not None:
             return await end_invitation(session, update, context, user, closed_message)
+        if (length := len(invited_user_name)) > limits.GUEST_NAME_MAX_CHARS:
+            return await reject_long_name(context, user, meeting.db_id, length)
 
         context.store_text(ContextId.INVITE_USERS, invited_user_name)
         message = MeetingInviteMessages.CONFIRMATION.rich(
@@ -307,8 +428,32 @@ async def invite_users_name_message_handler(
             decline_callback_data=cb.CANCEL_INVITE_USER.with_id(meeting.db_id),
         )
 
-        await context.api.send_message_to_user(user, view)
+        await send_invite_screen(context, user, view)
         return ConversationInviteState.CONFIRMATION
+
+
+@HandlersRegistry.register_message(
+    MeetingHandlerId.INVITE_USERS_INVALID_NAME_MESSAGE, filters=~filters.TEXT, bindable=False
+)
+@with_session
+async def invite_users_invalid_name_message_handler(
+    session: AsyncSession, update: Update, context: TMitupContext
+) -> ConversationInviteState:
+    user = await guards.current_user(update, session)
+    message = guards.message(update)
+    log.info(
+        INVITE_NAME_REJECTED_EVENT,
+        user_id=user.db_id,
+        reason="unsupported_input_kind",
+        message_kind=message_kind(message),
+    )
+    error = None
+    # A rich message reads as text to whoever sent it, so the question alone would not say what was wrong.
+    if RichMessageFilter().filter(message):
+        context.put_feature_metric(Feature.RICH_MESSAGE)
+        error = CommonMessages.RICH_MESSAGE_NOT_SUPPORTED.rich(lang=user.lang)
+    with context.meeting_id(ContextId.INVITE_USERS, ensure_clean=False) as meeting_id:
+        return await enter_name_step(context, user, meeting_id, error=error)
 
 
 def confirmed_invitation_screen(
@@ -333,6 +478,7 @@ def confirmed_invitation_screen(
 @HandlersRegistry.register_callback_query(
     MeetingHandlerId.INVITE_USERS_CONFIRM_CALLBACK, bindable=False, callback_data=cb.CONFIRM_INVITE_USER
 )
+@only_when(on_the_latest_screen)
 @with_session(write=True)
 async def callback_query_confirm_user_invitation(session: AsyncSession, update: Update, context: TMitupContext) -> int:
     user = await guards.current_user(update, session)
@@ -425,6 +571,7 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
 @HandlersRegistry.register_callback_query(
     MeetingHandlerId.INVITE_USERS_DECLINE_CALLBACK, bindable=False, callback_data=cb.CANCEL_INVITE_USER
 )
+@only_when(for_the_open_meeting)
 @with_session
 async def callback_query_decline_user_invitation(session: AsyncSession, update: Update, context: TMitupContext) -> int:
     return await abort_invitation(
@@ -438,9 +585,11 @@ HandlersRegistry.register_conversation_handler(
     states={
         ConversationInviteState.NAME: [
             MeetingHandlerId.INVITE_USERS_NAME_MESSAGE,
+            MeetingHandlerId.INVITE_USERS_INVALID_NAME_MESSAGE,
             MeetingHandlerId.INVITE_USERS_CANCEL_CALLBACK,
         ],
         ConversationInviteState.CONFIRMATION: [
+            MeetingHandlerId.INVITE_USERS_NAME_MESSAGE,
             MeetingHandlerId.INVITE_USERS_CONFIRM_CALLBACK,
             MeetingHandlerId.INVITE_USERS_DECLINE_CALLBACK,
         ],

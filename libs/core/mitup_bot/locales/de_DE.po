@@ -577,6 +577,9 @@ msgstr "Dieses Treffen hat bereits begonnen und seine Teilnehmerliste ist gesper
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Zur Gästeliste hinzufügen</b>\n\nBitte antworte mit dem Namen der Person, die du hinzufügen möchtest."
 
+msgid "MeetingInviteMessages.NAME_TOO_LONG"
+msgstr "Dieser Name ist ${length} Zeichen lang und damit über dem Limit von ${limit}. Sende mir einen kürzeren."
+
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Hinzufügen bestätigen</b>\n\nBist du sicher, dass du <b>${name}</b> zum Treffen <b>${meeting_title}</b> hinzufügen möchtest?"
 
@@ -1077,6 +1080,9 @@ msgstr "📨 Broadcast"
 
 msgid "CommonMessages.STALE_BUTTONS_NOTICE"
 msgstr "Diese Buttons gehören zu einer alten Nachricht und ich weiß nicht mehr, was wir dort gemacht haben. Diese Nachricht ist jetzt das Hauptmenü, von hier aus kannst du weitermachen."
+
+msgid "CommonMessages.STALE_BUTTONS_BEFORE_SETUP"
+msgstr "Diese Buttons gehören zu einer alten Nachricht und ich weiß nicht mehr, was wir dort gemacht haben."
 
 msgid "AdminMessages.BUTTON_SUPPORTER_GRANTS"
 msgstr "🎁 Host-Zuweisungen"

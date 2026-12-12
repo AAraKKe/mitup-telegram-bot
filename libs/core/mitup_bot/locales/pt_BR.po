@@ -577,6 +577,9 @@ msgstr "Este evento já começou e a lista de participantes está bloqueada."
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Adicionar à lista de convidados</b>\n\nPor favor, responda com o nome da pessoa que você quer adicionar."
 
+msgid "MeetingInviteMessages.NAME_TOO_LONG"
+msgstr "Esse nome tem ${length} caracteres, acima do limite de ${limit}. Envie um nome mais curto."
+
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Confirmar adição</b>\n\nTem certeza de que deseja adicionar <b>${name}</b> ao evento <b>${meeting_title}</b>?"
 
@@ -1086,6 +1089,9 @@ msgstr "📨 Transmissão"
 
 msgid "CommonMessages.STALE_BUTTONS_NOTICE"
 msgstr "Estes botões são de uma mensagem antiga e não lembro mais o que estávamos fazendo ali. Transformei esta mensagem no menu principal, então você pode continuar a partir daqui."
+
+msgid "CommonMessages.STALE_BUTTONS_BEFORE_SETUP"
+msgstr "Estes botões são de uma mensagem antiga e não lembro mais o que estávamos fazendo ali."
 
 msgid "AdminMessages.BUTTON_SUPPORTER_GRANTS"
 msgstr "🎁 Concessões de Host"

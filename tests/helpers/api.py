@@ -12,7 +12,7 @@ from mitup_bot.utils.rich_message import RichContent, RichMessagePayload
 from mitup_bot.views import InlineResultsButton, MitupInlineView, MitupView
 from tests.assertions import assert_awaited_once_with_diff, assert_awaited_with_diff
 
-from .constants import DEFAULT_CURRENT_MESSAGE, DEFAULT_FALSE, DEFAULT_NONE, DefaultValue
+from .constants import DEFAULT_CURRENT_MESSAGE, DEFAULT_FALSE, DEFAULT_MESSAGE_ID, DEFAULT_NONE, DefaultValue
 
 # Sentinel marking a register_on_method argument as omitted, so a canned ``None`` return value or a
 # ``None`` side effect (which clears a previously registered one) can still be distinguished from "leave
@@ -54,6 +54,12 @@ class MockApi(TelegramApi):
         return ApiOutbox()
 
     def send_message_to_user(self, user: User, view: MitupView | RichContent | str):
+        # Answered with the message the default update fixtures tap, so a flow that only acts on its
+        # latest screen recognises it.
+        self.mock_mapping.setdefault(
+            "send_message_to_user",
+            mock.AsyncMock(name="send_message_to_user", return_value=mock.Mock(message_id=DEFAULT_MESSAGE_ID)),
+        )
         return self.call_mock("send_message_to_user", user=user, view=view)
 
     def send_message_to_chat(self, chat_id: int, view: MitupView | RichContent | str):

@@ -34,7 +34,7 @@ from mitup_bot.handlers.utils import CONTEXT_LOST_EVENT, RecoveryReason
 from mitup_bot.keyboards import Keyboard
 from mitup_bot.mitup_types import TMitupContext
 from mitup_bot.models import User
-from mitup_bot.models.users import InactiveReason
+from mitup_bot.models.users import InactiveReason, UserStatus
 from mitup_bot.monitoring import MetricKey
 from mitup_bot.monitoring.units import MetricUnit
 from mitup_bot.translations import TranslationEngine, locale_for_language_code
@@ -488,12 +488,18 @@ async def resolve_lang(update: Update | None) -> str:
     return await stored_lang(update) or TranslationEngine.FALLBACK_LANG
 
 
-async def send_guard_notification(context: TMitupContext, update: Update, lang: str, message: CommonMessages):
+async def send_guard_notification(context: TMitupContext, update: Update, message: CommonMessages):
+    caller = await stored_caller(update)
+    lang = caller.lang if caller is not None else TranslationEngine.FALLBACK_LANG
+    onboarded = caller is None or caller.status is UserStatus.MEMBER
+    # `message` talks about the main menu, which the way into setup does not show.
+    notice = message if onboarded else CommonMessages.UNEXPECTED_ERROR_ALERT
     # This runs in the best-effort guard-error path (wrapped in try/except upstream), and both
     # update and context are available here, so an admin keeps seeing the Admin row on the redirect.
-    view = factory.main_menu_view(
+    view = factory.landing_view(
         RenderContext(lang=lang, is_admin=guards.is_admin(update, context)),
-        message=message.rich(lang=lang),
+        onboarded=onboarded,
+        message=notice.rich(lang=lang),
     )
     if update.callback_query is not None:
         await answer_tap_silently(context, update)
@@ -501,8 +507,9 @@ async def send_guard_notification(context: TMitupContext, update: Update, lang: 
 
 
 async def notify_guard_error(context: TMitupContext, message: CommonMessages = CommonMessages.UNEXPECTED_ERROR):
-    """Send the user back to the main menu with ``message`` in their own chat with the bot, and answer
-    anywhere else through `answer_outside_bot_chat`; never raises.
+    """Send the user back to the main menu with ``message`` in their own chat with the bot, or to the way
+    into setup when they have not set the bot up, and answer anywhere else through
+    `answer_outside_bot_chat`; never raises.
 
     A failure here has no handler left above it and would reach ``process_update`` as a second,
     unhandled fault, so it is logged and swallowed.
@@ -513,7 +520,7 @@ async def notify_guard_error(context: TMitupContext, message: CommonMessages = C
 
     try:
         if can_reply_in_bot_chat(update):
-            await send_guard_notification(context, update, await resolve_lang(update), message)
+            await send_guard_notification(context, update, message)
         else:
             await answer_outside_bot_chat(context, update)
     except Exception:

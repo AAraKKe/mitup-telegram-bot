@@ -1,3 +1,4 @@
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -5,7 +6,7 @@ from enum import auto
 from typing import Any, Generic, TypeVar
 
 import structlog
-from telegram import Update
+from telegram import CallbackQuery, Update
 from telegram.ext import Application, CallbackContext, ConversationHandler, ExtBot
 
 from mitup_bot import card_refresh
@@ -58,6 +59,25 @@ class ContextId(CamelCaseStrEnum):
     INVITE_USERS = auto()
 
 
+REPEATED_TAP_SECONDS = 5
+"""How long after a flow ended a second press of the button that ended it counts as the same tap.
+
+A press made while the first one was being handled is handled right after it, so this only has to
+cover the result reaching the phone and a finger already on its way. A press later than that means
+the button is still on the screen, and its message has to be replaced.
+"""
+
+
+@dataclass(frozen=True)
+class FlowEndingTap:
+    """The button press that ended this person's last flow."""
+
+    message_id: int
+    callback_data: str
+    # On the monotonic clock, when the press had been handled.
+    handled_at: float
+
+
 @dataclass
 class OnExit:
     """What to answer when a message the active conversation does not expect arrives."""
@@ -75,6 +95,8 @@ class ContextData:
     text: FormattedText | None = None
     # The position, counting from zero, that the next message fills.
     position: int | None = None
+    # The message whose buttons act on the step this person is at.
+    screen_message_id: int | None = None
     on_exit: OnExit | None = None
 
 
@@ -84,6 +106,7 @@ class MitupUserData:
 
     registry: dict[ContextId, ContextData] = field(default_factory=dict)
     active_context: ContextId | None = None
+    flow_ending_tap: FlowEndingTap | None = None
 
     def remove_context(self, context: ContextId):
         self.registry.pop(context, None)
@@ -103,6 +126,13 @@ class MitupUserData:
     def pending_position(self, context: ContextId) -> int | None:
         entry = self.registry.get(context)
         return entry.position if entry is not None else None
+
+    def store_screen(self, context: ContextId, message_id: int):
+        self.registry.setdefault(context, ContextData()).screen_message_id = message_id
+
+    def screen_message_id(self, context: ContextId) -> int | None:
+        entry = self.registry.get(context)
+        return entry.screen_message_id if entry is not None else None
 
     def has_meeting_id(self, context: ContextId) -> bool:
         return context in self.registry and self.registry[context].meeting_id is not None
@@ -189,6 +219,9 @@ class MitupContext(
         self.metrics = metrics
         self.telegram_update = update
         self._handler_properties: dict[str, str] = {}
+        # The meeting a verified invite link in this update opens. PTB hands one context to every handler
+        # group, so the check that runs first leaves it here for the invite conversation.
+        self.verified_invite_meeting_id: int | None = None
         self.__update = update
 
         chat_id = update.effective_chat.id if update and update.effective_chat else None
@@ -302,6 +335,37 @@ class MitupContext(
 
     def pending_position(self, context: ContextId) -> int | None:
         return None if self.user_data is None else self.user_data.pending_position(context)
+
+    def store_screen(self, context: ContextId, message_id: int):
+        if self.user_data is None:  # pragma: no cover
+            raise InvalidUserData("User data requested but not set")
+        self.user_data.store_screen(context, message_id)
+
+    def on_current_screen(self, context: ContextId, query: CallbackQuery) -> bool:
+        """Whether `query` was tapped on the message holding the step this person is at.
+
+        Telegram fills the tapped message in, so unlike the callback data it cannot be forged.
+        """
+        if self.user_data is None or query.message is None:  # pragma: no cover
+            return False
+        return query.message.message_id == self.user_data.screen_message_id(context)
+
+    def store_flow_ending_tap(self, query: CallbackQuery):
+        if self.user_data is None or query.message is None or query.data is None:  # pragma: no cover
+            return
+        self.user_data.flow_ending_tap = FlowEndingTap(query.message.message_id, query.data, time.monotonic())
+
+    def repeats_flow_ending_tap(self, query: CallbackQuery) -> bool:
+        """Whether `query` presses again, within `REPEATED_TAP_SECONDS`, the button that ended this
+        person's last flow."""
+        if self.user_data is None or query.message is None:  # pragma: no cover
+            return False
+        tap = self.user_data.flow_ending_tap
+        return (
+            tap is not None
+            and (tap.message_id, tap.callback_data) == (query.message.message_id, query.data)
+            and time.monotonic() - tap.handled_at <= REPEATED_TAP_SECONDS
+        )
 
     def store_on_exit(self, context: ContextId, notice: MessageBase, cancel_callback: CallbackData, *, lang: str):
         if self.user_data is None:  # pragma: no cover

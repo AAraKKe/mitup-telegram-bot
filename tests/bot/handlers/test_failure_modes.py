@@ -1566,12 +1566,14 @@ CONTEXTS = [
         handler_id=MeetingHandlerId.INVITE_USERS_CANCEL_CALLBACK,
         update_request=UpdateRequest(callback_query=cb.CANCEL_INVITE_USER.with_id(MEETING_ID_NOT_OWNED)),
         error_modes={ErrorMode.USER_NOT_FOUND},
+        meeting_id={ContextId.INVITE_USERS: MEETING_ID_NOT_OWNED},
         id="invite_users_cancel",
     ),
     Context(
         handler_id=MeetingHandlerId.INVITE_USERS_DECLINE_CALLBACK,
         update_request=UpdateRequest(callback_query=cb.CANCEL_INVITE_USER.with_id(MEETING_ID_NOT_OWNED)),
         error_modes={ErrorMode.USER_NOT_FOUND},
+        meeting_id={ContextId.INVITE_USERS: MEETING_ID_NOT_OWNED},
         id="invite_users_decline",
     ),
     Context(
@@ -1581,9 +1583,16 @@ CONTEXTS = [
         id="invite_users_name_message",
     ),
     Context(
+        handler_id=MeetingHandlerId.INVITE_USERS_INVALID_NAME_MESSAGE,
+        update_request=UpdateRequest(location=Location(latitude=1.0, longitude=1.0)),
+        error_modes={ErrorMode.USER_NOT_FOUND},
+        id="invite_users_invalid_name_message",
+    ),
+    Context(
         handler_id=MeetingHandlerId.INVITE_USERS_CONFIRM_CALLBACK,
         update_request=UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(MEETING_ID_NOT_OWNED)),
         error_modes={ErrorMode.USER_NOT_FOUND},
+        meeting_id={ContextId.INVITE_USERS: MEETING_ID_NOT_OWNED},
         id="invite_users_confirm",
     ),
     Context(

@@ -62,6 +62,13 @@ next, down to this: enough to leave the venue recognizable to someone who has to
 in UTF-16 code units, as the card measures everything.
 """
 
+GUEST_NAME_MAX_CHARS = 128
+"""Longest name accepted for a guest someone adds to a meeting.
+
+Telegram caps an account's first and last name at 64 characters each, so a guest takes no more of
+the card's attendee list than any other participant can.
+"""
+
 MEETING_IMAGES_MAX = 5
 """Most photos a meeting can hold.
 

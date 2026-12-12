@@ -29,11 +29,12 @@ from unittest import mock
 
 import pytest
 from sqlmodel import select
-from telegram import Chat, Update
+from telegram import Chat, PhotoSize, Update
 from telegram import User as TgUser
+from telegram.error import BadRequest
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, ConversationHandler, ExtBot
 
-from mitup_bot import bot_links, supporter
+from mitup_bot import bot_links, custom_context, limits, supporter
 from mitup_bot.callback_data import CallbackData, DateCallbackData
 from mitup_bot.config import LimitsConfig
 from mitup_bot.custom_context import BOT_CONFIG_KEY, MitupContext, MitupUserData
@@ -43,16 +44,26 @@ from mitup_bot.handlers.meeting.edit.enums import ConversationMeetingState as Ed
 from mitup_bot.handlers.meeting.edit.enums import EditMeetingHandlerId
 from mitup_bot.handlers.meeting.edit.when import screens
 from mitup_bot.handlers.meeting.enums import ConversationInviteState, ConversationMeetingState, MeetingHandlerId
+from mitup_bot.handlers.meeting.invite_users import INVITE_NAME_REJECTED_EVENT
 from mitup_bot.handlers.registration_process.enums import RegistrationProcessHandlerId
+from mitup_bot.handlers.stale_conversation import STALE_CONVERSATION_EVENT
 from mitup_bot.models import JoinedUsers, MeetingCounts, Meetup, User
 from mitup_bot.models.users import UserStatus
-from mitup_bot.utils import CommonMessages, MeetingCreationMessages, MeetingEditContentMessages
+from mitup_bot.monitoring.metric_keys import Feature, MetricKey
+from mitup_bot.utils import (
+    CommonMessages,
+    MeetingCreationMessages,
+    MeetingDisplayMessages,
+    MeetingEditContentMessages,
+    MeetingInviteMessages,
+)
 from mitup_bot.utils import callbacks as cb
 from mitup_bot.utils.messages import MessageBase
 from mitup_bot.utils.rich_message import datetime_link_content
 from mitup_bot.views import MitupView, RenderContext, factory
 from mitup_bot.views import meeting as meeting_views
 from tests.helpers import (
+    MetricAssertions,
     MockApi,
     UpdateRequest,
     create_bot_config,
@@ -72,6 +83,7 @@ CONVERSATION_KEY = (DEFAULT_CHAT_ID, DEFAULT_TG_USER_PARAMS["id"])
 
 MENU_COUNTS = MeetingCounts(active=1, joined=0, past=0)
 NEW_TIMEZONE = "Europe/Madrid"
+FIRST_SENT_MESSAGE_ID = 1000
 
 
 class RecordingContext(MitupContext):
@@ -87,7 +99,12 @@ class RecordingContext(MitupContext):
     @classmethod
     def from_update(cls, update: object, application: Application) -> MitupContext:
         assert isinstance(update, Update)
-        context = MitupContext(application, update=update, metrics=make_test_metrics_client(), api=MockApi())
+        api = MockApi()
+        # Telegram numbers every message, and the invite flow tells its screens apart by that number.
+        api.register_on_method(
+            "send_message_to_user", return_value=mock.Mock(message_id=FIRST_SENT_MESSAGE_ID + len(cls.created))
+        )
+        context = MitupContext(application, update=update, metrics=make_test_metrics_client(), api=api)
         cls.created.append(context)
         return context
 
@@ -1002,3 +1019,313 @@ async def test_main_menu_in_bot_chat_ends_an_open_invite_cleanly(
         factory.main_menu_view(RenderContext(lang=user_with_settings.lang), counts=MENU_COUNTS)
     ]
     assert live_conversations() == set()
+
+
+def context_of(update: Update) -> MitupContext:
+    return next(context for context in RecordingContext.created if context.telegram_update is update)
+
+
+def invite_screen_sent_for(update: Update) -> tuple[int, MitupView]:
+    """The one invite screen sent while handling `update`, with the message id it got."""
+    api = cast(MockApi, context_of(update).api)
+    [call] = api.call_args_list("send_message_to_user")
+    return api.mock_method("send_message_to_user").return_value.message_id, call.kwargs["view"]
+
+
+def invite_state() -> object:
+    invite = conversation_for(MeetingHandlerId.INVITE_USERS_CONVERSATION)
+    return invite._conversations.get((DEFAULT_TG_USER_PARAMS["id"],))
+
+
+def guests_of(meeting: Meetup) -> list[str]:
+    return [link.user.first_name for link in meeting.joined_links if link.invited_by is not None]
+
+
+def name_question(meeting: Meetup, lang: str) -> MitupView:
+    return factory.request_information_with_cancel_view(
+        RenderContext(lang=lang),
+        message=MeetingInviteMessages.PROMPT.rich(lang=lang),
+        callback_data=cb.CANCEL_INVITE_USER.with_id(meeting.db_id),
+    )
+
+
+async def test_confirming_twice_adds_one_guest_and_keeps_the_confirmation(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.INFO)
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    named = await process(routing_app, UpdateRequest(message_text="Ana"), tg_chat, tg_user)
+    screen, _ = invite_screen_sent_for(named)
+    confirm = UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(meeting.db_id), tapped_message_id=screen)
+
+    await process(routing_app, confirm, tg_chat, tg_user)
+    second = await process(routing_app, confirm, tg_chat, tg_user)
+
+    assert guests_of(meeting) == ["Ana"]
+    assert views_sent_for(second) == []
+    assert answers_given_to(second) == [mock.call(update=second)]
+    assert log_record(caplog, STALE_CONVERSATION_EVENT).__dict__["outcome"] == "outcome_screen_kept"
+
+    # A screen opened later in the same message and gone dead is still reported as stale.
+    later_button = cb.EDIT_MEETING_NO_LIMIT_PARTICIPANTS.with_id(meeting.db_id)
+    dead = await process(
+        routing_app, UpdateRequest(callback_query=later_button, tapped_message_id=screen), tg_chat, tg_user
+    )
+    assert len(views_sent_for(dead)) == 1
+
+
+async def test_a_new_name_replaces_the_one_being_confirmed(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+):
+    """The Confirm button of the replaced name adds nobody, and the new one still works after it."""
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    confirm = UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(meeting.db_id))
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    ana = await process(routing_app, UpdateRequest(message_text="Ana"), tg_chat, tg_user)
+    bob = await process(routing_app, UpdateRequest(message_text="Bob"), tg_chat, tg_user)
+
+    ana_screen, _ = invite_screen_sent_for(ana)
+    await process(routing_app, replace(confirm, tapped_message_id=ana_screen), tg_chat, tg_user)
+    assert guests_of(meeting) == []
+
+    bob_screen, bob_view = invite_screen_sent_for(bob)
+    assert "Bob" in bob_view.message.text
+    await process(routing_app, replace(confirm, tapped_message_id=bob_screen), tg_chat, tg_user)
+    assert guests_of(meeting) == ["Bob"]
+
+
+async def test_the_buttons_of_an_earlier_invite_leave_the_open_one_alone(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Each of them gets the stale-button screen, and none is reported as a forged callback."""
+    caplog.set_level(logging.INFO)
+    earlier = invitable_meeting(mock_session, user_with_settings)
+    current = create_meetup(id=654, title="Picnic", owner=user_with_settings, invitation=True)
+    mock_session.add_object(current)
+
+    async def step(request: UpdateRequest) -> Update:
+        return await process(routing_app, request, tg_chat, tg_user)
+
+    async def tap_earlier(button: CallbackData, asked: Update):
+        screen, _ = invite_screen_sent_for(asked)
+        state = invite_state()
+        tap = await step(UpdateRequest(callback_query=button.with_id(earlier.db_id), tapped_message_id=screen))
+        lang = user_with_settings.lang
+        notice = CommonMessages.STALE_BUTTONS_NOTICE.rich(lang=lang)
+        assert views_sent_for(tap) == [factory.main_menu_view(RenderContext(lang=lang), message=notice)]
+        assert invite_state() is state
+        MetricAssertions(context_of(tap).metrics).assert_not_emitted(name=MetricKey.UNAUTHORIZED_MEETING_CALLBACK)
+
+    earlier_question = await step(UpdateRequest(callback_query=cb.INVITE.with_id(earlier.db_id)))
+    earlier_confirmation = await step(UpdateRequest(message_text="Ana"))
+    await step(UpdateRequest(callback_query=cb.INVITE.with_id(current.db_id)))
+
+    await tap_earlier(cb.CANCEL_INVITE_USER, earlier_question)
+    current_confirmation = await step(UpdateRequest(message_text="Bob"))
+    await tap_earlier(cb.CONFIRM_INVITE_USER, earlier_confirmation)
+    await tap_earlier(cb.CANCEL_INVITE_USER, earlier_confirmation)
+
+    assert log_record(caplog, STALE_CONVERSATION_EVENT).__dict__["outcome"] == "prompt_replaced"
+    screen, _ = invite_screen_sent_for(current_confirmation)
+    await step(UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(current.db_id), tapped_message_id=screen))
+    assert (guests_of(earlier), guests_of(current)) == ([], ["Bob"])
+
+
+async def test_a_refused_tap_on_a_group_card_leaves_the_open_invite(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+):
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    group_chat = Chat(id=-100, type=Chat.SUPERGROUP)
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+
+    tap = await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(404)), group_chat, tg_user)
+
+    deleted = MeetingDisplayMessages.DELETED_BANNER.rich(lang=user_with_settings.lang)
+    assert [view.message for view in views_sent_for(tap)] == [deleted]
+    await process(routing_app, UpdateRequest(message_text="Ana"), tg_chat, tg_user)
+    assert invite_state() is ConversationInviteState.CONFIRMATION
+
+
+@pytest.mark.parametrize(
+    ("sent", "problem", "kind"),
+    [
+        (UpdateRequest(photo=(PhotoSize("photo", "unique", width=1, height=1),)), None, "photo"),
+        (UpdateRequest(rich_message=True), CommonMessages.RICH_MESSAGE_NOT_SUPPORTED, "empty"),
+    ],
+    ids=["photo", "rich_message"],
+)
+async def test_anything_but_text_at_the_name_step_gets_the_question_again(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    caplog: pytest.LogCaptureFixture,
+    sent: UpdateRequest,
+    problem: MessageBase | None,
+    kind: str,
+):
+    """A rich message looks like text to its sender, so its question also says what was wrong."""
+    caplog.set_level(logging.INFO)
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    lang = user_with_settings.lang
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+
+    answered = await process(routing_app, sent, tg_chat, tg_user)
+
+    question = name_question(meeting, lang)
+    _, view = invite_screen_sent_for(answered)
+    assert view == (question.with_context(problem.rich(lang=lang)) if problem else question)
+    assert invite_state() is ConversationInviteState.NAME
+    rejected = log_record(caplog, INVITE_NAME_REJECTED_EVENT).__dict__
+    assert (rejected["reason"], rejected["message_kind"]) == ("unsupported_input_kind", kind)
+    if problem is not None:
+        MetricAssertions(context_of(answered).metrics).assert_emitted(
+            name=MetricKey.COUNT, dimensions={"Feature": str(Feature.RICH_MESSAGE)}
+        )
+
+
+async def test_a_name_over_the_limit_is_refused_and_asked_for_again(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.INFO)
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    lang = user_with_settings.lang
+    limit = limits.GUEST_NAME_MAX_CHARS
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+
+    refused = await process(routing_app, UpdateRequest(message_text="a" * (limit + 1)), tg_chat, tg_user)
+
+    problem = MeetingInviteMessages.NAME_TOO_LONG.rich(lang=lang, length=limit + 1, limit=limit)
+    _, view = invite_screen_sent_for(refused)
+    assert view == name_question(meeting, lang).with_context(problem)
+    assert invite_state() is ConversationInviteState.NAME
+    rejected = log_record(caplog, INVITE_NAME_REJECTED_EVENT).__dict__
+    assert (rejected["reason"], rejected["input_length"], rejected["limit"]) == ("too_long", limit + 1, limit)
+
+    await process(routing_app, UpdateRequest(message_text="a" * limit), tg_chat, tg_user)
+    assert invite_state() is ConversationInviteState.CONFIRMATION
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [UpdateRequest(photo=(PhotoSize("photo", "unique", width=1, height=1),)), UpdateRequest(message_text="Ana")],
+    ids=["cancel_at_the_name_step", "decline_at_the_confirm_step"],
+)
+async def test_canceling_from_an_earlier_question_of_the_same_invite_ends_it(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    sent: UpdateRequest,
+):
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    first = await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    await process(routing_app, sent, tg_chat, tg_user)
+    first_screen, _ = invite_screen_sent_for(first)
+
+    cancel = cb.CANCEL_INVITE_USER.with_id(meeting.db_id)
+    tap = await process(
+        routing_app, UpdateRequest(callback_query=cancel, tapped_message_id=first_screen), tg_chat, tg_user
+    )
+
+    assert invite_state() is None
+    canceled = MeetingInviteMessages.CANCELED.rich(lang=user_with_settings.lang)
+    assert views_sent_for(tap) == [meeting_views.owner_view(meeting).with_context(message=canceled)]
+
+
+async def test_a_confirm_button_left_on_the_screen_is_answered_again_after_a_while(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Telegram can refuse the edit that shows the result, which leaves the Confirm screen in the chat."""
+    clock = mock.Mock(monotonic=mock.Mock(return_value=100.0))
+    monkeypatch.setattr(custom_context, "time", clock)
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    named = await process(routing_app, UpdateRequest(message_text="Ana"), tg_chat, tg_user)
+    screen, _ = invite_screen_sent_for(named)
+    confirm = UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(meeting.db_id), tapped_message_id=screen)
+    with monkeypatch.context() as refusing:
+        refusing.setattr(MockApi, "edit_message", mock.AsyncMock(side_effect=BadRequest("Message can't be edited")))
+        await process(routing_app, confirm, tg_chat, tg_user)
+
+    clock.monotonic.return_value += custom_context.REPEATED_TAP_SECONDS
+    at_once = await process(routing_app, confirm, tg_chat, tg_user)
+    clock.monotonic.return_value += 0.1
+    later = await process(routing_app, confirm, tg_chat, tg_user)
+
+    assert views_sent_for(at_once) == []
+    lang = user_with_settings.lang
+    notice = CommonMessages.STALE_BUTTONS_NOTICE.rich(lang=lang)
+    assert views_sent_for(later) == [factory.main_menu_view(RenderContext(lang=lang), message=notice)]
+
+
+async def test_confirming_twice_for_a_deleted_meeting_keeps_the_deleted_screen(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+):
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    named = await process(routing_app, UpdateRequest(message_text="Ana"), tg_chat, tg_user)
+    screen, _ = invite_screen_sent_for(named)
+    confirm = UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(meeting.db_id), tapped_message_id=screen)
+    forget_meeting(mock_session, meeting)
+
+    first = await process(routing_app, confirm, tg_chat, tg_user)
+    second = await process(routing_app, confirm, tg_chat, tg_user)
+
+    assert views_sent_for(first) == [factory.deleted_meeting_view(RenderContext(lang=user_with_settings.lang))]
+    assert views_sent_for(second) == []
+
+
+async def test_a_name_over_several_lines_is_joined_into_one(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    tg_chat: Chat,
+    tg_user: TgUser,
+):
+    """Joined before it is measured, so the blank lines do not count against the limit."""
+    meeting = invitable_meeting(mock_session, user_with_settings)
+    await process(routing_app, UpdateRequest(callback_query=cb.INVITE.with_id(meeting.db_id)), tg_chat, tg_user)
+    name = "Ana" + "\n" * limits.GUEST_NAME_MAX_CHARS + "Maria"
+
+    named = await process(routing_app, UpdateRequest(message_text=name), tg_chat, tg_user)
+
+    screen, _ = invite_screen_sent_for(named)
+    confirm = UpdateRequest(callback_query=cb.CONFIRM_INVITE_USER.with_id(meeting.db_id), tapped_message_id=screen)
+    await process(routing_app, confirm, tg_chat, tg_user)
+    assert guests_of(meeting) == ["Ana Maria"]

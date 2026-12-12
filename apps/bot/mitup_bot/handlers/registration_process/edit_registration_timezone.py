@@ -43,8 +43,9 @@ async def command_start_with_new_user(
 ) -> ConversationRegistrationProcessState | int:
     payload = parse_start_payload(context.args)
     if payload is not None and payload.kind == INVITE_KIND:
-        # Invite first: ending every conversation here, ahead of the flows that answer any command with
-        # their own screen, lets the update fall through to the invite conversation.
+        # Only a link that opens an invite gets this far, and the invite comes first: ending every
+        # conversation here, ahead of the flows that answer any command with their own screen, lets
+        # the update fall through to the invite conversation.
         log.info("Onboarding entry declined", reason="invite_link_first")
         context.clean_all_user_data(reason="invite_link")
         return ConversationHandler.END

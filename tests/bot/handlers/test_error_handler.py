@@ -1453,6 +1453,17 @@ async def test_guard_error_uses_resolved_user_language(
     context.api.assert_send_message_called(context.telegram_update, expected_view)
 
 
+async def test_a_fault_offers_setup_to_someone_not_onboarded(context: StubMitupContext, mock_session: MockDbSession):
+    """The notice in front of the offer promises no main menu, since none is shown."""
+    user = create_user(id=1, tg_user_id=123, status=UserStatus.JOINED_ONLY, settings=create_settings(language="es"))
+    mock_session.add_user(user)
+
+    await error_handler.handler(context, ValueError("boom"), Env.PROD)
+
+    notice = CommonMessages.UNEXPECTED_ERROR_ALERT.rich(lang="es")
+    context.api.assert_send_message_called(context.telegram_update, factory.setup_offer_view("es", notice))
+
+
 async def test_non_guard_error_emits_fault_and_notifies(
     context: StubMitupContext, mock_session: MockDbSession, metrics: MetricAssertions
 ):

@@ -895,7 +895,9 @@ async def test_abort_invitation_when_meeting_no_longer_allows_invitations(
     # genuinely own the meeting, and the by_other_user case must not.
     assert (user_with_settings.own_meeting(MEETING_ID) is not None) is (owner_id == 123)
 
-    context, _ = await call_handler(handler_id, handler_context=handler_context)
+    context, _ = await call_handler(
+        handler_id, handler_context=handler_context, with_meeting_id={ContextId.INVITE_USERS: MEETING_ID}
+    )
 
     expected_view = views_factory.main_menu_view(
         RenderContext(lang=user_with_settings.lang),

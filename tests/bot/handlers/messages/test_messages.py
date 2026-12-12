@@ -8,6 +8,7 @@ from mitup_bot.handlers.meeting.edit.edit_meeting_description import edit_descri
 from mitup_bot.handlers.meeting.edit.edit_meeting_title import edit_title_meeting_message_handler
 from mitup_bot.handlers.messages import filter_messages_without_text, rich_message_handler
 from mitup_bot.models import MeetingCounts, User
+from mitup_bot.models.users import UserStatus
 from mitup_bot.monitoring import Feature, MetricKey
 from mitup_bot.translations import SUPPORTED_LANGUAGES
 from mitup_bot.utils import CommonMessages, MeetingEditContentMessages
@@ -118,6 +119,19 @@ async def test_rich_message_handler_replies_with_main_menu_and_emits_metric(
     assert result is None
     assert context.user_data.registry == {}
     metrics.assert_emitted(name=MetricKey.COUNT, dimensions={"Feature": str(Feature.RICH_MESSAGE)})
+
+
+async def test_rich_message_handler_offers_setup_to_someone_not_onboarded(
+    update: Update, context: StubMitupContext, user_with_settings: User, mock_session: MockDbSession
+):
+    user_with_settings.status = UserStatus.JOINED_ONLY
+    mock_session.add_object(user_with_settings, "tg_user_id")
+
+    await rich_message_handler(update, context)
+
+    lang = user_with_settings.lang
+    notice = CommonMessages.RICH_MESSAGE_NOT_SUPPORTED.rich(lang=lang)
+    context.api.assert_send_message_called(update, factory.setup_offer_view(lang).with_context(notice))
 
 
 async def test_filter_messages_without_text_shows_on_exit_prompt_when_active_context_has_on_exit(

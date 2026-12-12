@@ -591,9 +591,9 @@ async def test_a_stale_conversation_button_leaves_someone_without_setup_on_the_w
     await WRAPPED_FALLBACK(update, context)
 
     lang = TranslationEngine.FALLBACK_LANG
-    context.api.assert_edit_message_called(
-        update, factory.setup_offer_view(lang, CommonMessages.STALE_BUTTONS_NOTICE.rich(lang=lang))
-    )
+    notice = CommonMessages.STALE_BUTTONS_BEFORE_SETUP.rich(lang=lang)
+    context.api.assert_edit_message_called(update, factory.setup_offer_view(lang, notice))
+    assert "main menu" not in context.api.call_args("edit_message").kwargs["view"].message.text.lower()
 
 
 async def test_the_answered_stale_tap_is_recorded_once_without_repeating_the_payload(

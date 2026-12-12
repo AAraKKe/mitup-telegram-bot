@@ -34,6 +34,8 @@ Asserts `update_meeting_messages` was called. Only pass optional kwargs when you
 
 Asserts `send_message_to_user` was called with the given user and view.
 
+The mock returns a message with `DEFAULT_MESSAGE_ID`, the one the update fixtures tap. To tap an older screen, set `UpdateRequest(tapped_message_id=...)`.
+
 ### Negative assertions
 
 ```python

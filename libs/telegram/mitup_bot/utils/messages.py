@@ -298,7 +298,8 @@ class CommonMessages(MessageBase):
     # The same failure answered where no screen can be rebuilt: a card tapped in somebody else's
     # chat. It ships as a plain callback-query alert (max 200 characters), so it must stay
     # entity-free, and it promises nothing about where the caller is left. The address is written
-    # bare because Telegram alerts render no links.
+    # bare because Telegram alerts render no links. It also opens the setup offer someone who has not
+    # set the bot up gets after a failure.
     UNEXPECTED_ERROR_ALERT = (
         "Something went wrong on our side. Please try again, and write to support@mitup.social if it keeps happening."
     )
@@ -344,6 +345,11 @@ class CommonMessages(MessageBase):
     STALE_BUTTONS_NOTICE = (
         "These buttons are from an old message and I no longer remember what we were doing there. "
         "I've turned this message into the main menu, so you can keep going from here."
+    )
+    # TRANSLATORS: Same notice for someone who has not set the bot up yet. Right below it comes the line asking them
+    # TRANSLATORS: to take a minute to set up the bot, and the Start setup button. No main menu is shown.
+    STALE_BUTTONS_BEFORE_SETUP = (
+        "These buttons are from an old message and I no longer remember what we were doing there."
     )
     # Shown when a user sends a Telegram rich message where plain text is expected (title,
     # description, location name, timezone) or with no flow open. Rich messages are never
@@ -648,6 +654,9 @@ class MeetingJoinMessages(MessageBase):
 
 class MeetingInviteMessages(MessageBase):
     PROMPT = "<b>Add to Guest List</b>\n\nPlease reply with the name of the person you want to add."
+    # TRANSLATORS: Shown above the question for the guest's name when the name sent was too long.
+    # TRANSLATORS: ${length} and ${limit} are numbers of characters.
+    NAME_TOO_LONG = "That name is ${length} characters, over the limit of ${limit}. Send me a shorter one."
     CONFIRMATION = (
         "<b>Confirm Addition</b>\n\nAre you sure you want to add <b>${name}</b> to the meeting <b>${meeting_title}</b>?"
     )

@@ -438,6 +438,11 @@ msgstr "This message is from an older version of Mitup, so its buttons no longer
 msgid "CommonMessages.STALE_BUTTONS_NOTICE"
 msgstr "These buttons are from an old message and I no longer remember what we were doing there. I've turned this message into the main menu, so you can keep going from here."
 
+#. Same notice for someone who has not set the bot up yet. Right below it comes the line asking them
+#. to take a minute to set up the bot, and the Start setup button. No main menu is shown.
+msgid "CommonMessages.STALE_BUTTONS_BEFORE_SETUP"
+msgstr "These buttons are from an old message and I no longer remember what we were doing there."
+
 msgid "CommonMessages.RICH_MESSAGE_NOT_SUPPORTED"
 msgstr "<b>That's a rich message!</b>\n\nI can tell you sent one, but I can't work with rich messages, since meeting pages keep their own formatting. Send your text as a plain message and we'll keep going. Any <b>bold</b> or <i>italic</i> you type comes through fine."
 
@@ -696,6 +701,11 @@ msgstr "This meeting has already started and its attendees list is locked."
 
 msgid "MeetingInviteMessages.PROMPT"
 msgstr "<b>Add to Guest List</b>\n\nPlease reply with the name of the person you want to add."
+
+#. Shown above the question for the guest's name when the name sent was too long.
+#. ${length} and ${limit} are numbers of characters.
+msgid "MeetingInviteMessages.NAME_TOO_LONG"
+msgstr "That name is ${length} characters, over the limit of ${limit}. Send me a shorter one."
 
 msgid "MeetingInviteMessages.CONFIRMATION"
 msgstr "<b>Confirm Addition</b>\n\nAre you sure you want to add <b>${name}</b> to the meeting <b>${meeting_title}</b>?"

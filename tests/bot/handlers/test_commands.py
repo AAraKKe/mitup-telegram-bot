@@ -29,7 +29,7 @@ from mitup_bot.monitoring import Feature, MetricKey, MetricsClient
 from mitup_bot.utils import RegistrationMessages
 from mitup_bot.utils.rich_message import datetime_link_content
 from mitup_bot.views import RenderContext
-from mitup_bot.views.factory import create_meeting_view, main_menu_view
+from mitup_bot.views.factory import create_meeting_view, main_menu_view, setup_offer_view
 from tests.helpers import (
     HandlerContext,
     MockApi,
@@ -189,6 +189,17 @@ async def test_commands_to_show_main_menu(
     expected_view = main_menu_view(RenderContext(lang=user_with_settings.lang), counts=MeetingCounts(0, 0, 0))
     context.api.assert_send_message_called(update, expected_view)
     assert result == ConversationHandler.END
+
+
+async def test_main_menu_command_offers_setup_to_someone_not_onboarded(
+    update: Update, context: StubMitupContext, user_with_settings: User, mock_session: MockDbSession
+):
+    user_with_settings.status = UserStatus.JOINED_ONLY
+    mock_session.add_object(user_with_settings, "tg_user_id")
+
+    await command_go_to_main_menu(update, context)
+
+    context.api.assert_send_message_called(update, setup_offer_view(user_with_settings.lang))
 
 
 @pytest.mark.parametrize("update", [UpdateRequest(command="start", command_args="inline")], indirect=True)

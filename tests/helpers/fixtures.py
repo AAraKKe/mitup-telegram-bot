@@ -73,6 +73,8 @@ class UpdateRequest:
             (the IETF BCP-47 client-language tag). Defaults to None, leaving the fixture user's value.
         message_date (dt.datetime, optional): When the message the update carries was sent. Handlers
             that delete the message they were tapped on read it. Defaults to DEFAULT_TEST_DATE.
+        tapped_message_id (int, optional): The id of the message a callback query sits on. Defaults to
+            DEFAULT_MESSAGE_ID, the id MockApi answers `send_message_to_user` with.
     """
 
     user: bool = True
@@ -95,6 +97,7 @@ class UpdateRequest:
     language_code: str | None = None
     rich_message: bool = False
     message_date: dt.datetime = DEFAULT_TEST_DATE
+    tapped_message_id: int = DEFAULT_MESSAGE_ID
 
 
 def create_meetup(
@@ -366,11 +369,15 @@ def callback_query_from_callback_data(
 
 
 def callback_message(request: UpdateRequest, tg_message: Message | None, chat: Chat, user: TgUser) -> Message:
-    """The message a callback query sits on. A request with the default date keeps the fixture
+    """The message a callback query sits on. A request with the default date and id keeps the fixture
     message."""
-    if tg_message is not None and request.message_date == DEFAULT_TEST_DATE:
+    if (
+        tg_message is not None
+        and request.message_date == DEFAULT_TEST_DATE
+        and request.tapped_message_id == DEFAULT_MESSAGE_ID
+    ):
         return tg_message
-    return Message(DEFAULT_MESSAGE_ID, date=request.message_date, chat=chat, from_user=user, text="")
+    return Message(request.tapped_message_id, date=request.message_date, chat=chat, from_user=user, text="")
 
 
 def create_test_app() -> Application:

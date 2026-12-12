@@ -8,6 +8,7 @@ from mitup_bot import guards, views
 from mitup_bot.acquisition import INLINE_KIND, INVITE_KIND
 from mitup_bot.db import with_session
 from mitup_bot.mitup_types import TMitupContext
+from mitup_bot.models.users import UserStatus
 from mitup_bot.utils.rich_message import datetime_link_content
 
 from .command_enums import CommandsId
@@ -64,7 +65,9 @@ async def existing_user_start(
         await context.api.send_message(update=update, view=view)
         return ConversationMeetingState.TITLE
 
-    view = views.factory.main_menu_view(ctx, counts=await user.meeting_counts(session))
+    view = views.factory.landing_view(
+        ctx, onboarded=user.status is UserStatus.MEMBER, counts=await user.meeting_counts(session)
+    )
     await context.api.send_message(update=update, view=view)
     return ConversationHandler.END
 
@@ -74,5 +77,6 @@ async def existing_user_start(
 async def command_go_to_main_menu(
     session: AsyncSession, update: Update, context: TMitupContext
 ) -> ConversationMeetingState | int:
-    # No payload: `/main_menu` is not a deep-link target, so it always lands on the main menu.
+    # No payload: `/main_menu` is not a deep-link target, so it always lands on the main menu, or on the
+    # way into setup for someone who has not set the bot up.
     return await existing_user_start(session, update, context)

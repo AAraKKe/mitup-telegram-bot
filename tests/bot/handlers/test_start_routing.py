@@ -704,3 +704,110 @@ async def test_a_member_tapping_an_old_start_setup_button_gets_the_main_menu(
     )
     assert onboarding_state() is None
     assert invite_state() is ConversationInviteState.NAME
+
+
+@pytest.fixture
+def member(mock_session: MockDbSession, user_with_settings: User) -> User:
+    user_with_settings.status = UserStatus.MEMBER
+    register_member(mock_session, user_with_settings)
+    return user_with_settings
+
+
+def foreign_link_start() -> Update:
+    """The `/start` of a link signed for somebody else, which opens nothing for this person."""
+    return invite_link_start(tg_user_id=DEFAULT_TG_USER_PARAMS["id"] + 1)
+
+
+def link_refusal(lang: str) -> MitupView:
+    return main_menu_view(
+        RenderContext(lang=lang),
+        message=MeetingInviteMessages.LINK_NOT_VALID.rich(lang=lang),
+        counts=MeetingCounts(0, 0, 0),
+    )
+
+
+async def test_a_refused_link_leaves_the_meeting_being_created_open(
+    routing_app: Application, mock_session: MockDbSession, member: User
+):
+    """The create-meeting flow answers any command itself, so the refusal has to come before it."""
+    await process_update(routing_app, create_update(UpdateRequest(callback_query=cb.CREATE_MEETING)))
+
+    api = await process_update(routing_app, foreign_link_start())
+
+    api.assert_send_message_to_user_called(member, link_refusal(member.lang))
+    api.assert_send_message_not_called()
+
+    await process_update(routing_app, create_update(UpdateRequest(message_text="Board games night")))
+
+    assert [obj.title for obj in mock_session.objects_added if isinstance(obj, Meetup)] == ["Board games night"]
+
+
+async def test_a_refused_link_leaves_the_open_invite_as_it_was(
+    routing_app: Application, member: User, invite_meeting: Meetup
+):
+    await process_update(routing_app, invite_link_start())
+
+    api = await process_update(routing_app, foreign_link_start())
+    api.assert_send_message_to_user_called(member, link_refusal(member.lang))
+
+    await invite_bruce(routing_app)
+    assert [link.user.first_name for link in invite_meeting.joined_links] == ["Bruce Wayne"]
+
+
+async def test_a_refused_link_leaves_onboarding_open(routing_app: Application, mock_session: MockDbSession):
+    await process_update(routing_app, create_update(UpdateRequest(command="start")))
+    newcomer = store_created_user(mock_session)
+
+    api = await process_update(routing_app, foreign_link_start())
+
+    refusal = MeetingInviteMessages.LINK_NOT_VALID.rich(lang=newcomer.lang)
+    api.assert_send_message_to_user_called(newcomer, setup_offer_view(newcomer.lang, refusal))
+    assert onboarding_state() is ConversationRegistrationProcessState.TIMEZONE
+
+
+async def test_a_refused_link_tells_someone_being_deleted_so_once(
+    routing_app: Application, mock_session: MockDbSession
+):
+    leaving = create_user(id=1, tg_user_id=DEFAULT_TG_USER_PARAMS["id"], status=UserStatus.DELETION_REQUESTED)
+    mock_session.add_user(leaving)
+
+    api = await process_update(routing_app, foreign_link_start())
+
+    api.assert_send_message_to_user_called(leaving, PrivacyMessages.PENDING_DELETION_ALERT.rich(lang=leaving.lang))
+    api.assert_send_message_not_called()
+
+
+async def test_a_refused_link_whose_answer_cannot_be_sent_still_leaves_the_open_flow(
+    routing_app: Application,
+    mock_session: MockDbSession,
+    member: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    await process_update(routing_app, create_update(UpdateRequest(callback_query=cb.CREATE_MEETING)))
+    with monkeypatch.context() as unreachable:
+        unreachable.setattr(MockApi, "send_message_to_user", mock.AsyncMock(side_effect=ConnectionError))
+        api = await process_update(routing_app, foreign_link_start())
+
+    api.assert_send_message_not_called()
+    failure = log_record(caplog, "Failed to deliver the invite link refusal to the user")
+    assert (failure.levelno, failure.__dict__["reason"]) == (logging.WARNING, "invite_link_refusal_undeliverable")
+
+    await process_update(routing_app, create_update(UpdateRequest(message_text="Board games night")))
+    assert [obj.title for obj in mock_session.objects_added if isinstance(obj, Meetup)] == ["Board games night"]
+
+
+async def test_canceling_an_invite_twice_keeps_the_way_into_setup(
+    routing_app: Application, mock_session: MockDbSession, invite_meeting: Meetup
+):
+    await process_update(routing_app, invite_link_start())
+    newcomer = store_created_user(mock_session)
+    cancel = create_update(UpdateRequest(callback_query=cb.CANCEL_INVITE_USER.with_id(INVITE_MEETING_ID)))
+
+    first = await process_update(routing_app, cancel)
+    second = await process_update(routing_app, cancel)
+
+    canceled = MeetingInviteMessages.CANCELED.rich(lang=newcomer.lang)
+    first.assert_edit_message_called(cancel, setup_offer_view(newcomer.lang, canceled))
+    second.assert_edit_message_not_called()
+    assert second.call_args_list("answer_callback_query") == [mock.call(update=cancel)]
