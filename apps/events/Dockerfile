@@ -38,6 +38,11 @@ COPY apps/events ./apps/events
 RUN find libs/core/mitup_bot/locales -type f \( -name "*.po" -o -name "*.pot" \) -delete
 RUN uv sync --frozen --no-default-groups --no-editable --package mitup-events-app
 
+# Keep only the Babel locale data of the supported languages, in this stage because deleting files after
+# the copy into stage 2 would not shrink the image. The mount keeps the script out of every layer.
+RUN --mount=type=bind,source=tools/mb/src/mb/prune_babel_locales.py,target=/opt/image-build/prune_babel_locales.py \
+    /opt/venv/bin/python /opt/image-build/prune_babel_locales.py --in-place
+
 # ---- Stage 2: runtime ----------------------------------------------------------------------
 FROM python:3.14.10-slim-bookworm AS runtime
 

@@ -3,10 +3,10 @@
 #
 # `validate-docker` is a single matrixed job covering all four deployable images (bot, events,
 # lambda-migrations, lambda-alarm), gated by one broad path trigger: any change under apps/**,
-# libs/**, the lock, or the root pyproject can affect these images. A path-curated trigger risks
-# silently skipping validation on a shared-path change (a green pipeline with an unvalidated
-# build); the shared runners are free, so breadth costs nothing. All four matrix entries always
-# run together on a match.
+# libs/**, the lock, the root pyproject, or the Babel pruning script the bot and events builds run
+# can affect these images. A path-curated trigger risks silently skipping validation on a
+# shared-path change (a green pipeline with an unvalidated build); the shared runners are free, so
+# breadth costs nothing. All four matrix entries always run together on a match.
 .docker-build-template: &docker-build-template
   stage: test
   image: docker:29-cli@sha256:2357639ad1ea7d0194134bf3292622fd4e562483966ed674e5d7c945b5f3b28d
@@ -42,6 +42,7 @@ validate-docker:
       changes:
         - "apps/**/*"
         - "libs/**/*"
+        - tools/mb/src/mb/prune_babel_locales.py
         - uv.lock
         - pyproject.toml
         - .dockerignore

@@ -142,13 +142,19 @@ give every new job either a tag/MR `if` gate or the schedule splice.
 
 The deployable-image builds are one matrixed job (`validate-docker-build.yml`): `validate-docker`
 builds all four `apps/X/Dockerfile`s in a `parallel:matrix`, **only on MRs**, behind one broad
-trigger (`apps/**`, `libs/**`, `uv.lock`, the root `pyproject.toml`, `.dockerignore`, the job's own
-YAML) — any of those can affect any image, and a curated per-app list risks a green pipeline with an
-unvalidated build. The non-deployed `validate-docker-ci` / `validate-docker-dev` jobs keep their own
-single-file triggers (`dev/docker/Dockerfile.{ci,dev}`). These jobs never push; they only prove the
-image still builds before the change reaches `main`. All four matrix entries pull the
+trigger (`apps/**`, `libs/**`, `tools/mb/src/mb/prune_babel_locales.py`, `uv.lock`, the root
+`pyproject.toml`, `.dockerignore`, the job's own YAML): any of those can affect any image, and a
+curated per-app list risks a green pipeline with an unvalidated build. The non-deployed
+`validate-docker-ci` / `validate-docker-dev` jobs keep their own single-file triggers
+(`dev/docker/Dockerfile.{ci,dev}`). These jobs never push; they only prove the image still builds
+before the change reaches `main`. All four matrix entries pull the
 `build-translations` artifact: the bot/events images bake in the compiled catalogs, and the Lambda
 entries just ignore it since they localize nothing.
+
+The bot and events builds mount `tools/mb/src/mb/prune_babel_locales.py` into one builder-stage step, so
+it is in no image layer. It keeps only the Babel locale data the languages in `SUPPORTED_LANGUAGES` need,
+inherited locales included, and fails the build if any of it is missing or a language cannot format a date.
+Mount it alone in its folder, and import only the standard library, Babel and `mitup_bot.translations` in it.
 
 ## Deploy flow (`deploy-config.yml`, `ecr-push.yml`, `deploy.yml`)
 
