@@ -17,6 +17,7 @@ Rather than maintaining a list here (which goes stale), inspect the `apps/lambda
 - **No `MitupRuntime`** — lambdas cannot use the full bot bootstrap. They set up DB, config, and API independently.
 - **`BotAdapter` instead of `MitupContext`** — there is no PTB `Application`, so Telegram API access goes through `BotAdapter`. See the `api-wrapper` skill for how to construct it and supply (or null) a `MetricsClient`.
 - **Cold starts** — lambdas may be invoked infrequently. Keep initialization lightweight and avoid global state that assumes warm execution.
+- **boto3 comes from the base image.** The AWS Lambda Python image ships boto3, so a lambda that uses it declares it in its `pyproject.toml` for tests and type checking, and its Dockerfile drops it from the install with `uv export --prune boto3`. Production runs the base image's version, not the pin; the build log prints it. See `apps/lambda-alarm/Dockerfile` for the flag and the build guard.
 - **Execution time limits** — AWS Lambda has a configurable timeout. Long-running tasks should be broken into smaller units or use ECS instead.
 
 ## Adding a new lambda
