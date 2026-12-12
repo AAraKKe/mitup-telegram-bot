@@ -4,7 +4,7 @@ import re
 import warnings
 from asyncio import gather, sleep
 from collections.abc import Callable, Coroutine, Hashable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum, StrEnum, auto
 from functools import partial
@@ -785,6 +785,7 @@ class TelegramApiWrapper(Protocol):
         *,
         url: str | None = None,
     ): ...
+    async def close_callback_query(self, update: Update): ...
     async def update_single_meeting_message(
         self,
         message: MessageModel,
@@ -1405,6 +1406,18 @@ class TelegramApi:
                 raise
             log.warning("Callback query answer refused", reason="callback_query_too_old")
         self._closed_query_id = query_id
+
+    async def close_callback_query(self, update: Update):
+        """Give a tap nobody answered an empty answer, so its button stops loading.
+
+        Sent once and never queued, so call it after the handler's own answer was sent. A Telegram
+        failure raises nothing.
+        """
+        query_id = get_update_guards().valid_callback_query(update).id
+        if query_id == self._closed_query_id:
+            return
+        with suppress(TelegramError):
+            await self._answer_callback_query_now(query_id, text=None, show_alert=False, url=None)
 
     def _render_meeting_message_edit(
         self,

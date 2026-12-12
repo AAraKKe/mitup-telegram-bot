@@ -22,6 +22,10 @@ Asserts `edit_message` was called with the given update and view.
 
 Asserts `answer_callback_query` was called. Pass `text` and/or `show_alert` as needed.
 
+### `context.api.assert_close_callback_query_called(update)`
+
+Asserts the registry closed the tap after the handler. It is recorded on every button handler that returns, whether or not the handler answered, because `MockApi` does not remember answered taps. To assert how many requests Telegram gets for a tap, use a real `TelegramApi` (`build_api(context)`) and count `context.bot.answer_callback_query`.
+
 ### `context.api.assert_answer_inline_query_called(update, results, button=None, cache_time=None, times=1)`
 
 Asserts `answer_inline_query` was called with the given results list.

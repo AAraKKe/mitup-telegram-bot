@@ -19,7 +19,7 @@ import pytest
 from pydantic import SecretStr
 from sqlmodel import select
 from telegram import Location, Update
-from telegram.error import BadRequest, Forbidden
+from telegram.error import Forbidden, TimedOut
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, ConversationHandler, ExtBot
 
 from mitup_bot import guards
@@ -605,7 +605,6 @@ async def test_a_newcomer_invites_first_then_enters_setup_from_the_offer(
     setup_tap = create_update(UpdateRequest(callback_query=cb.START_SETUP))
     setup_api = await process_update(routing_app, setup_tap)
 
-    assert setup_api.call_args("answer_callback_query").kwargs == {"update": setup_tap}
     setup_api.assert_send_message_called(
         setup_tap, RegistrationMessages.TIMEZONE_PROMPT.rich(first_name=newcomer.first_name, lang=newcomer.lang)
     )
@@ -636,7 +635,8 @@ async def test_a_setup_tap_that_cannot_be_answered_still_enters_setup(
     routing_app: Application, mock_session: MockDbSession, monkeypatch: pytest.MonkeyPatch
 ):
     """The timezone question is already in the chat, so the reply to it has to be understood."""
-    monkeypatch.setattr(MockApi, "answer_callback_query", mock.AsyncMock(side_effect=BadRequest("Query is too old")))
+    monkeypatch.setattr(RecordingContext, "api_type", TelegramApi)
+    cast(mock.MagicMock, routing_app.bot).answer_callback_query.side_effect = TimedOut()
 
     await process_update(routing_app, create_update(UpdateRequest(callback_query=cb.START_SETUP)))
 
@@ -780,7 +780,7 @@ async def test_a_member_tapping_an_old_start_setup_button_gets_the_main_menu(
 
     api = await process_update(routing_app, tap)
 
-    assert api.call_args_list("answer_callback_query") == [mock.call(update=tap)]
+    api.assert_close_callback_query_called(tap)
     api.assert_edit_message_called(
         tap, main_menu_view(RenderContext(lang=user_with_settings.lang), counts=MeetingCounts(0, 0, 0))
     )
@@ -891,4 +891,4 @@ async def test_canceling_an_invite_twice_keeps_the_way_into_setup(
     canceled = MeetingInviteMessages.CANCELED.rich(lang=newcomer.lang)
     first.assert_edit_message_called(cancel, setup_offer_view(newcomer.lang, canceled))
     second.assert_edit_message_not_called()
-    assert second.call_args_list("answer_callback_query") == [mock.call(update=cancel)]
+    second.assert_method_just_called("answer_callback_query", times=0)

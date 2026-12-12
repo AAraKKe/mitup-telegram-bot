@@ -181,7 +181,7 @@ for a block, `CommonMessages.CHAT_NOT_STARTED_ALERT` for every other reason, in 
 client's. A refusal aimed at somebody else (a meeting owner, say) leaves the tap alone. The answer goes before the
 status change, so a database failure cannot leave the button loading. A handler that sends a private message
 answers its tap after the send, since the user only sees the first answer to a tap and the alert needs to be it. A send queued in write mode
-never gets here: its refusal surfaces in the post-commit drain, and the registry's auto-answer clears the spinner.
+never gets here: its refusal surfaces in the post-commit drain, and the registry's empty answer clears the spinner.
 
 The `private` flag distinguishes private chat errors (where we should mark inactive) from group chat errors (where we should not). The `TelegramApi` methods in `api_wrapper.py` raise `InactiveUserInteraction` with the appropriate `private` value.
 
@@ -222,7 +222,7 @@ Delivery is best-effort on both paths, as everywhere else in this module.
 
 ### Replacing a tapped screen
 
-A handler that raises skips the registry's automatic answer, so the error handler is the only thing that can stop a tapped button's spinner. Every branch that puts a new screen where the tapped one was goes through `replace_tapped_screen()`, which answers the tap with no text (`answer_tap_silently()`: an empty, non-alert answer, because the new screen already says what happened and an alert would repeat it and ask to be dismissed) and delivers the screen **at the same time**. The answer can be retried for many seconds, so it never delays the screen. Each has its own failure handling: a refused answer is logged under `tap_answer_undeliverable` and swallowed, and a refused replacement propagates to the caller's best-effort `try` once the answer has finished.
+A handler that fails skips the registry's empty answer, so the error handler is the only thing that can stop a tapped button's spinner. Every branch that puts a new screen where the tapped one was goes through `replace_tapped_screen()`, which answers the tap with no text (`answer_tap_silently()`: an empty, non-alert answer, because the new screen already says what happened and an alert would repeat it and ask to be dismissed) and delivers the screen **at the same time**. The answer can be retried for many seconds, so it never delays the screen. Each has its own failure handling: a refused answer is logged under `tap_answer_undeliverable` and swallowed, and a refused replacement propagates to the caller's best-effort `try` once the answer has finished.
 
 A message Telegram no longer gives the bot (an inaccessible message, with no `effective_message`) cannot be edited. In the bot's own chat the screen is sent as a new message instead; anywhere else the edit is attempted and fails as before. `send_guard_notification()` sends a new message either way and calls `answer_tap_silently()` first, so a refused answer never takes the menu along. The stale-conversation and legacy-callback notices use `replace_tapped_screen()` too.
 

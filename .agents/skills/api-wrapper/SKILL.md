@@ -41,7 +41,7 @@ Never call `context.bot.*` directly — this bypasses error handling, timing met
 
 ## Network failure retry
 
-Every send, edit, deletion and query answer, immediate or drained after commit, runs inside `invoke_with_network_retry`, which wraps the whole `invoke()` (the custom-emoji retry and the rate limiter sit inside it). The chat-administration methods, `send_rich_payload` and `send_draft` call Telegram once. Telegram has no idempotency key, so a failure that may already have been applied can only be retried when a second delivery is harmless. Every call therefore declares an `idempotent` flag where the method is known (the drain sees an opaque closure and cannot tell an edit from a send): edits, markup clears, deletions and query answers are idempotent, every send is not. A `NetworkError` is retried up to `TELEGRAM_CALL_ATTEMPTS` times, waiting `TELEGRAM_CALL_RETRY_BACKOFF_SECONDS` doubled per retry, when `network_retry_reason` names a reason:
+Every send, edit, deletion and query answer, immediate or drained after commit, runs inside `invoke_with_network_retry`, which wraps the whole `invoke()` (the custom-emoji retry and the rate limiter sit inside it). The chat-administration methods, `send_rich_payload`, `send_draft` and `close_callback_query` call Telegram once. Telegram has no idempotency key, so a failure that may already have been applied can only be retried when a second delivery is harmless. Every call therefore declares an `idempotent` flag where the method is known (the drain sees an opaque closure and cannot tell an edit from a send): edits, markup clears, deletions and query answers are idempotent, every send is not. A `NetworkError` is retried up to `TELEGRAM_CALL_ATTEMPTS` times, waiting `TELEGRAM_CALL_RETRY_BACKOFF_SECONDS` doubled per retry, when `network_retry_reason` names a reason:
 
 - `connect_failure`: the failure proves the request never left this process, because its `__cause__` is one of `CONNECT_FAILURE_CAUSES` (PTB wraps httpx errors and keeps the original as `__cause__`); or
 - `idempotent_call`: the call is idempotent.
@@ -130,6 +130,7 @@ A non-handler broadcast (mutate state, then fan out) wraps each critical section
 | `delete_message()` | Remove the message an update was tapped on, answering whether Telegram took it |
 | `answer_inline_query()` | Respond to an inline query with results (`cache_time` defaults to 60s; pass `0` for dynamic results) |
 | `answer_callback_query()` | Acknowledge a button press (skipped when Telegram already accepted an answer to that tap or refused it as too old; an answer only queued does not count), optionally with a notice or a `url` to open (Telegram lets any bot open only a `t.me/<bot>?start=` link) |
+| `close_callback_query()` | The registry's empty answer (see "Who answers a tap" in the `handler-conventions` skill). Unlike `answer_callback_query()`, it is never queued, skips a closed tap without a log line and raises nothing when Telegram fails |
 | `update_single_meeting_message()` | Update one stored meeting message |
 | `update_meeting_messages()` | Broadcast meeting state to all stored messages |
 | `notify_users_promoted_from_waiting_list()` | Notify users promoted from waiting list |
@@ -166,7 +167,8 @@ The suppressed patterns are compiled regexes defined inside `libs/telegram/mitup
 Telegram refuses the answer to a tap the bot reaches about a minute late ("query is too old").
 `answer_callback_query()` logs one warning, `Callback query answer refused` with `reason="callback_query_too_old"`,
 and returns normally, immediate or queued, so callers never handle it. Returning therefore does not prove the user
-saw the answer. Any other refusal raises, and so does an inline query that is too old.
+saw the answer. Any other refusal raises, and so does an inline query that is too old. `close_callback_query()`
+logs the same warning when the empty answer is the one refused as too old.
 
 ### Meeting message broadcast
 

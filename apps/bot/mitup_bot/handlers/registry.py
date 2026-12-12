@@ -1,6 +1,5 @@
 import re
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum, StrEnum, auto
@@ -10,7 +9,6 @@ from warnings import filterwarnings
 
 import structlog
 from telegram import Update
-from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -511,7 +509,6 @@ class HandlersRegistry:
         cls,
         handler_id: HandlerId,
         bindable: bool = True,
-        auto_answer: bool = True,
         group: int = 0,
         callback_data: CallbackData | None = None,
         block: bool = True,
@@ -519,17 +516,14 @@ class HandlersRegistry:
         private_chat_only: bool = True,
     ) -> Callable[[HandlerCallback], HandlerCallback]:
         """
-        Decorator used to register a callback for a CallbackQueryHandler. Set auto_answer to False if you want to answer
-        the callback query from the callback itself. Otherwise, a dummy answer will be sent to Telegram once the
-        callback finishes to make sure the Telegram client knows that the callback has been processed.
+        Decorator used to register a callback for a CallbackQueryHandler. Once the callback returns or claims the
+        update, a tap it did not answer gets an empty answer, so the button stops loading.
 
         Set ``admin_only`` to drop callback queries from non-admins before the callback runs (see
-        ``guard_admin_only``). The gate sits inside the auto-answer wrapper, so a dropped query is
-        still answered and the client spinner clears.
+        ``guard_admin_only``). A dropped query still gets the empty answer.
 
         ``private_chat_only`` restricts the button to the caller's own chat with the bot (see
-        ``guard_private_chat_only``). It wraps the auto-answer rather than sitting inside it,
-        because the alert it answers the dropped query with is the whole answer that query gets.
+        ``guard_private_chat_only``). A dropped query is answered with an alert instead of the empty answer.
         Pass it False for a button that rides a card the bot puts in somebody else's chat.
 
         Every argument provided is the same as those that can be provided to a CallbackQueryHandler
@@ -546,11 +540,12 @@ class HandlersRegistry:
             guarded = guard_admin_only(handler_id, callback) if admin_only else callback
 
             async def inner_wrapper(update: Update, context: TMitupContext):
-                result = await guarded(update, context)
-                if auto_answer:
-                    assert update.callback_query is not None
-                    with suppress(TelegramError):
-                        await context.bot.answer_callback_query(update.callback_query.id)
+                try:
+                    result = await guarded(update, context)
+                except ApplicationHandlerStop:
+                    await context.api.close_callback_query(update)
+                    raise
+                await context.api.close_callback_query(update)
                 return result
 
             gated = guard_private_chat_only(inner_wrapper) if private_chat_only else inner_wrapper

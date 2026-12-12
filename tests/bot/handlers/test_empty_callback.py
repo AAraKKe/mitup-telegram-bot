@@ -37,10 +37,9 @@ async def test_a_tap_on_a_decorative_button_is_acknowledged_and_nothing_more(
     appears, and no other call is made because the user asked for nothing."""
     context, _ = await call_handler(EmptyCallbackHandlerId.EMPTY_CALLBACK, handler_context=handler_context)
 
-    assert update.callback_query is not None
-    context.bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id)
+    context.api.assert_close_callback_query_called(update)
     awaited = [name for name, mocked in context.api.mock_mapping.items() if mocked.call_count]
-    assert awaited == []
+    assert awaited == ["close_callback_query"]
 
 
 @pytest.mark.parametrize("update", [UpdateRequest(callback_query=cb.EMPTY)], indirect=True)

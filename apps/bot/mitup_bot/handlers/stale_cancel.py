@@ -26,13 +26,11 @@ class StaleCancelHandlerId(HandlerId):
 @HandlersRegistry.register_callback_query(
     handler_id=StaleCancelHandlerId.STALE_CANCEL_CALLBACK,
     callback_data=STALE_CANCEL,
-    auto_answer=False,
 )
 @with_session
 async def callback_query_stale_cancel(session: AsyncSession, update: Update, context: TMitupContext):
     # A repeat of the tap that ended the flow sits on a message that already shows the outcome.
     if context.repeats_flow_ending_tap(guards.callback_query(update)):
-        await context.api.answer_callback_query(update)
         return
 
     # Only reads `user.lang` to render in; never traverses the meetups/joined_links collections.

@@ -27,6 +27,10 @@ Every registration method requires a `handler_id` argument — a `HandlerId` enu
 
 Pass `private_chat_only=False` only for a surface the bot deliberately puts in somebody else's chat, meaning the buttons of the shared meeting card and of the inline-search message. The opt-outs are the complete list of commands, messages and buttons that work outside the private chat, and `test_registry.py` pins it. The conversation registration takes no flag: it composes handlers that carry their own.
 
+### Who answers a tap
+
+Once a button callback returns or claims the update, the registry gives the tap an empty answer, unless the callback already answered it. Call `context.api.answer_callback_query` only when there is something to say. When a callback fails, the error handler answers the tap.
+
 ## Database session
 
 Decorate the handler with `@with_session` from `mitup_bot.db`. This injects an `AsyncSession` as the **first positional argument**; all session I/O and the DB-touching guards are awaited:

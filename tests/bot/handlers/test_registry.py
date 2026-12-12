@@ -1112,7 +1112,7 @@ def non_admin_context(update: Update, app: StubMitupApp) -> StubMitupContext:
 
 
 async def invoke(handler_id: HandlerId, update: Update, context: StubMitupContext) -> object:
-    """Run a ClearableRegistry handler's wrapped callback (metrics + gate + auto-answer)."""
+    """Run a ClearableRegistry handler's wrapped callback (metrics, gate and empty answer)."""
     result = await ClearableRegistry.handlers[handler_id].handler.callback(update, context)
     await context.flush_metrics()
     return result
@@ -1201,7 +1201,7 @@ async def test_admin_only_callback_query_runs_for_admin(update: Update, app: Stu
 
 @pytest.mark.parametrize("update", [UpdateRequest(callback_query=True)], indirect=True)
 async def test_admin_only_callback_query_dropped_for_non_admin_still_answers(update: Update, app: StubMitupApp):
-    """A forged/stale callback from a non-admin is dropped, but the auto-answer still fires so the
+    """A forged/stale callback from a non-admin is dropped, but still gets the empty answer, so the
     Telegram client spinner clears."""
     called = mock.AsyncMock(return_value="RESULT")
 
@@ -1210,12 +1210,82 @@ async def test_admin_only_callback_query_dropped_for_non_admin_still_answers(upd
         return await called(update, context)
 
     context = non_admin_context(update, app)
+    # The real api, so the assertion covers the request Telegram gets.
+    context.api = cast(MockApi, build_api(context))
     result = await invoke(HandlerTestId.BINDABLE, update, context)
 
     called.assert_not_awaited()
     assert result is None
     assert update.callback_query is not None
-    context.bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id)
+    context.bot.answer_callback_query.assert_awaited_once_with(
+        update.callback_query.id, text=None, show_alert=False, url=None
+    )
+    ClearableRegistry.clear()
+
+
+@pytest.mark.parametrize("session_decorator", [db.with_session, db.with_session(write=True)], ids=["direct", "queued"])
+@pytest.mark.parametrize("update", [UpdateRequest(callback_query=True)], indirect=True)
+async def test_a_tap_the_handler_answered_gets_no_second_request(
+    update: Update, app: StubMitupApp, mock_session: MockDbSession, session_decorator: Callable[..., Any]
+):
+    context = build_context(update, app)
+    # The real api, not MockApi: only the real one remembers the tap it answered.
+    context.api = cast(MockApi, build_api(context))
+
+    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE)
+    @session_decorator
+    async def callback_query_join(session: AsyncSession, update: Update, context: StubMitupContext):
+        await context.api.answer_callback_query(update, "You joined")
+
+    await invoke(HandlerTestId.BINDABLE, update, context)
+
+    assert update.callback_query is not None
+    context.bot.answer_callback_query.assert_awaited_once_with(
+        update.callback_query.id, text="You joined", show_alert=False, url=None
+    )
+    ClearableRegistry.clear()
+
+
+@pytest.mark.parametrize("update", [UpdateRequest(callback_query=True)], indirect=True)
+async def test_a_tap_whose_handler_claims_the_update_gets_the_empty_answer(update: Update, app: StubMitupApp):
+    context = build_context(update, app)
+    context.api = cast(MockApi, build_api(context))
+
+    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE)
+    async def callback_query_claim(update: Update, context: StubMitupContext):
+        raise ApplicationHandlerStop("NEXT_STATE")
+
+    with pytest.raises(ApplicationHandlerStop) as stop:
+        await invoke(HandlerTestId.BINDABLE, update, context)
+
+    assert stop.value.state == "NEXT_STATE"
+    assert update.callback_query is not None
+    context.bot.answer_callback_query.assert_awaited_once_with(
+        update.callback_query.id, text=None, show_alert=False, url=None
+    )
+    ClearableRegistry.clear()
+
+
+async def test_a_tap_whose_handler_fails_is_left_for_the_error_handler(app: StubMitupApp, mock_session: MockDbSession):
+    """The alert only reaches the user as the first answer to the tap."""
+    update = create_update(UpdateRequest(callback_query=True), tg_chat=Chat(id=DEFAULT_CHAT_ID, type=Chat.GROUP))
+    context = build_context(update, app)
+    context.api = cast(MockApi, build_api(context))
+
+    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE, private_chat_only=False)
+    async def callback_query_broken(update: Update, context: StubMitupContext):
+        raise RuntimeError("boom")
+
+    with pytest.raises(ApplicationHandlerStop):
+        await invoke(HandlerTestId.BINDABLE, update, context)
+
+    assert update.callback_query is not None
+    context.bot.answer_callback_query.assert_awaited_once_with(
+        update.callback_query.id,
+        text=CommonMessages.UNEXPECTED_ERROR_ALERT.text(lang=TranslationEngine.FALLBACK_LANG),
+        show_alert=True,
+        url=None,
+    )
     ClearableRegistry.clear()
 
 
@@ -1333,7 +1403,7 @@ async def test_the_entry_line_names_what_the_user_pressed(
 ):
     """What the user tapped exists nowhere in the log today; the entry line is where it lands."""
 
-    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE, auto_answer=False)
+    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE)
     async def callback_query_probe(update: Update, context: StubMitupContext): ...
 
     assert update.callback_query is not None
@@ -1355,7 +1425,7 @@ async def test_the_exit_line_names_the_button_that_was_pressed(
     """Prod runs INFO, where the entry line does not exist — so the exit line is the only record of
     which button produced the interaction."""
 
-    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE, auto_answer=False)
+    @ClearableRegistry.register_callback_query(HandlerTestId.BINDABLE)
     async def callback_query_probe(update: Update, context: StubMitupContext): ...
 
     assert update.callback_query is not None

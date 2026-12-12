@@ -21,7 +21,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatMemberStatus
-from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError, TimedOut
 from telegram.ext import ExtBot
 from telegram.warnings import PTBUserWarning
 
@@ -1131,6 +1131,53 @@ async def test_a_discarded_queued_answer_leaves_the_tap_open(telegram_api: Teleg
     bot.answer_callback_query.assert_awaited_once_with(
         update.callback_query.id, text="Something went wrong", show_alert=True, url=None
     )
+
+
+async def test_closing_an_open_tap_sends_the_one_answer_it_gets(telegram_api: TelegramApi, bot: AsyncMock):
+    update = MagicMock(spec=Update)
+
+    await telegram_api.close_callback_query(update)
+    await telegram_api.answer_callback_query(update, "too late")
+
+    bot.answer_callback_query.assert_awaited_once_with(update.callback_query.id, text=None, show_alert=False, url=None)
+
+
+@pytest.mark.parametrize("refusal", [None, QUERY_TOO_OLD], ids=["answered", "too_old"])
+async def test_closing_a_closed_tap_sends_and_logs_nothing(
+    telegram_api: TelegramApi, bot: AsyncMock, refusal: BadRequest | None
+):
+    update = MagicMock(spec=Update)
+    bot.answer_callback_query.side_effect = refusal
+    await telegram_api.answer_callback_query(update, "You joined")
+
+    with capture_logs() as logs:
+        await telegram_api.close_callback_query(update)
+
+    bot.answer_callback_query.assert_awaited_once()
+    assert logs == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_logs"),
+    [
+        (TimedOut(), []),
+        (
+            QUERY_TOO_OLD,
+            [{"event": "Callback query answer refused", "log_level": "warning", "reason": "callback_query_too_old"}],
+        ),
+    ],
+    ids=["timed_out", "too_old"],
+)
+async def test_closing_a_tap_is_tried_once_and_raises_nothing(
+    telegram_api: TelegramApi, bot: AsyncMock, error: TelegramError, expected_logs: list[dict[str, str]]
+):
+    bot.answer_callback_query.side_effect = error
+
+    with capture_logs() as logs:
+        await telegram_api.close_callback_query(MagicMock(spec=Update))
+
+    bot.answer_callback_query.assert_awaited_once()
+    assert logs == expected_logs
 
 
 async def test_answer_callback_query_accepts_text_at_the_limit(telegram_api: TelegramApi, bot: AsyncMock):

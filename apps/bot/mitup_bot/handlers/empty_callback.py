@@ -26,6 +26,5 @@ async def callback_query_empty(update: Update, context: TMitupContext):
     data as a button shipped with no handler and fails the interaction.
 
     The body is empty because the caller is owed nothing beyond the acknowledgement that clears the
-    pressed button's spinner, and the registry's `auto_answer` sends it — no text, no alert, so the
-    screen is left exactly as it was.
+    pressed button's spinner, and the registry sends that for every tap a callback leaves open.
     """

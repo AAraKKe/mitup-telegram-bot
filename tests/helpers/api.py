@@ -140,6 +140,9 @@ class MockApi(TelegramApi):
     ):
         return self.call_mock("answer_callback_query", update=update, text=text, show_alert=show_alert, url=url)
 
+    def close_callback_query(self, update: Update):
+        return self.call_mock("close_callback_query", update=update)
+
     def answer_inline_query(
         self,
         update: Update,
@@ -263,6 +266,9 @@ class MockApi(TelegramApi):
             assert_awaited_with_diff(
                 self.mock_method("answer_callback_query"), times, update=update, text=text, show_alert=show_alert
             )
+
+    def assert_close_callback_query_called(self, update: Update):
+        assert_awaited_once_with_diff(self.mock_method("close_callback_query"), update=update)
 
     def assert_answer_inline_query_called(
         self,
