@@ -2,14 +2,17 @@ import datetime as dt
 import logging
 from collections.abc import Callable
 from functools import partial
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import SecretStr
 from telegram import Update
+from telegram.ext import ExtBot
 
 from mitup_bot import bot_links, views
 from mitup_bot.acquisition import INVITE_KIND
-from mitup_bot.api_wrapper import CALLBACK_QUERY_TEXT_LIMIT
+from mitup_bot.api_wrapper import CALLBACK_QUERY_TEXT_LIMIT, build_api
+from mitup_bot.card_refresh import RefreshQueue
 from mitup_bot.custom_context import ContextId
 from mitup_bot.handlers.meeting.enums import ConversationInviteState, MeetingHandlerId
 from mitup_bot.handlers.meeting.invite_users import INVITE_LINK_EVENT
@@ -36,10 +39,12 @@ from tests.helpers import (
     create_user,
     integrity_error,
 )
+from tests.helpers.constants import DEFAULT_MESSAGE_ID
 from tests.helpers.conversation import ConversationStep, ConversationTester
 from tests.helpers.handler_context import HandlerContext
 from tests.helpers.logs import log_record
-from tests.helpers.monitoring import MetricAssertions
+from tests.helpers.monitoring import MetricAssertions, make_test_metrics_client
+from tests.helpers.rich_transport import rich_calls
 from tests.helpers.types import ClaimSharedCard
 
 MEETING_ID = 999
@@ -317,6 +322,47 @@ async def test_inviter_not_on_the_meeting_is_left_without_its_card(
     assert log_record(caplog, "Meeting invitation confirmed").__dict__["destination"] == "invitation_recorded"
 
 
+@pytest.mark.parametrize(
+    ("waiting_list", "count"),
+    [(False, "<b>Participants</b> · 1 of 20"), (True, "Waiting list · 1")],
+    ids=["guest_list", "waiting_list"],
+)
+async def test_a_confirmed_invite_refreshes_the_card_shared_in_a_chat(
+    mock_session: MockDbSession,
+    user_with_settings: User,
+    conversation: ConversationTester,
+    meeting: Meetup,
+    claim_shared_card: ClaimSharedCard,
+    monkeypatch: pytest.MonkeyPatch,
+    waiting_list: bool,
+    count: str,
+):
+    """The confirm step runs on the real api and hands the cards to the refresh queue, as the bot runs it:
+    the handler sends only the inviter's screen, and the worker draws the shared card."""
+    setup_db(mock_session, user_with_settings, meeting)
+    if waiting_list:
+        fill_meeting(meeting)
+        meeting.waiting_list = True
+    card = claim_shared_card(meeting)
+    await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=INVITE_STEPS[:2])
+    bot, worker_bot = AsyncMock(spec=ExtBot), AsyncMock(spec=ExtBot)
+    queue = RefreshQueue(build_api(worker_bot), make_test_metrics_client())
+    api = build_api(bot)
+    api.refresh_queue = queue
+    monkeypatch.setattr("tests.helpers.context.MockApi", lambda: api)
+
+    await conversation.run(handler_id=MeetingHandlerId.INVITE_USERS_CONVERSATION, steps=INVITE_STEPS[2:])
+    (inviter_screen,) = rich_calls(bot)
+    await queue.run_next()
+
+    (shared_card,) = rich_calls(worker_bot)
+    assert inviter_screen.message_id == DEFAULT_MESSAGE_ID
+    assert "Bruce Wayne" in inviter_screen.html
+    assert shared_card.inline_message_id == card.inline_message_id
+    assert "Bruce Wayne" in shared_card.html
+    assert count in shared_card.html
+
+
 async def test_inviter_on_the_waiting_list_keeps_the_meeting_card(
     mock_session: MockDbSession,
     user_with_settings: User,
@@ -417,6 +463,9 @@ async def test_concurrent_duplicate_invitation_is_idempotent_noop(
     # The clash is a handled no-op, and the conversation data is cleared.
     assert confirm_context.user_data is not None
     assert len(confirm_context.user_data.registry) == 0
+
+    # Nobody was added, so the shared cards are left alone.
+    confirm_context.api.assert_update_meeting_messages_not_called()
 
     # No fault emitted (the MEETING_FULL fault branch was not taken) and no membership metric counted.
     confirm_metrics = MetricAssertions(confirm_context.metrics)

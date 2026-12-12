@@ -413,6 +413,8 @@ async def callback_query_confirm_user_invitation(session: AsyncSession, update: 
             outcome="membership_created",
         )
         await context.api.edit_message(update=update, view=view)
+        # The tapped prompt is never a tracked card, so this cannot draw over the screen above.
+        await context.api.update_meeting_messages(meeting=meeting)
 
         # Clean the stored data related to the conversation
         context.clean_user_data([ContextId.INVITE_USERS])
