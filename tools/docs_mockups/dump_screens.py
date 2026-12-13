@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from mitup_bot import running_version  # noqa: E402
 from mitup_bot.handlers.meeting.edit.when import screens as when_screens  # noqa: E402
 from mitup_bot.handlers.meeting.show_past_meeting import past_meeting_view  # noqa: E402
 from mitup_bot.models import MeetingCounts  # noqa: E402
@@ -90,6 +91,7 @@ def dump_inline_results(meetings):
 
 def main():
     OUT.mkdir(exist_ok=True)
+    running_version.configure("v3.0.0")
     ctx = RenderContext(lang="en")
     meeting = populated_meeting(guests=3, owner_joins=True, waiting=1, public=True, invitation=True)
     with_photos = with_images(populated_meeting(guests=2, owner_joins=True), 3)

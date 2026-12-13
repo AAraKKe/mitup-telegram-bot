@@ -106,6 +106,12 @@ def main_menu_opening(lang: str) -> RichContent:
     return MainMenuMessages.WELCOME.rich(lang=lang).wrap(RichTag.H1).append(MainMenuMessages.TAGLINE.rich(lang=lang))
 
 
+def version_footer(lang: str, version: str) -> RichContent:
+    """A text link rather than a chip, so the line stays quieter than the buttons above it."""
+    whats_new = RichContent.link(MainMenuMessages.WHATS_NEW.text(lang=lang), docs_links.whats_new_url())
+    return render_rich(t"{bot_links.MITUP} {version} · {whats_new}").wrap(RichTag.FOOTER)
+
+
 def main_menu_view(
     ctx: RenderContext, *, message: RichContent | None = None, counts: MeetingCounts | None = None
 ) -> MitupView:
@@ -118,16 +124,14 @@ def main_menu_view(
         text=ButtonMessages.NEW_MEETING.text(lang=lang), callback_data=cb.CREATE_MEETING, style="primary"
     )
     opening = (message or main_menu_opening(lang)).append(keyboard_content([[new_meeting]]))
-    body = RichContent.join(horizontal_rule_content(), [opening, meetings_section(lang, counts), account_section(lang)])
-    if (version := running_version.RunningVersionState.version) is not None:
-        whats_new = button_content(
-            ButtonConfig(text=MainMenuMessages.WHATS_NEW.text(lang=lang), url=docs_links.whats_new_url())
-        )
-        body = body.append(render_rich(t"{bot_links.MITUP} {version} · {whats_new}").wrap(RichTag.FOOTER))
-    menu: Keyboard = []
+    blocks = [opening, meetings_section(lang, counts), account_section(lang)]
     if ctx.is_admin:
-        menu.append([ButtonConfig(text=AdminMessages.BUTTON_ADMIN.text(lang=lang), callback_data=cb.ADMIN_MENU)])
-    return MitupView(body, menu=menu)
+        # In the body rather than the menu, so the version line closes the screen below it.
+        admin = ButtonConfig(text=AdminMessages.BUTTON_ADMIN.text(lang=lang), callback_data=cb.ADMIN_MENU)
+        blocks.append(keyboard_content([[admin]]))
+    if (version := running_version.RunningVersionState.version) is not None:
+        blocks.append(version_footer(lang, version))
+    return MitupView(RichContent.join(horizontal_rule_content(), blocks))
 
 
 def admin_menu_view(ctx: RenderContext) -> MitupView:

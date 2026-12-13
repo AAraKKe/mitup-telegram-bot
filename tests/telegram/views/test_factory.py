@@ -133,17 +133,20 @@ def test_main_menu_view_puts_the_account_actions_under_their_own_title(lang: str
     assert view.message.html.index(account_title) < view.message.html.index(rows)
 
 
-def test_main_menu_view_closes_its_body_on_the_running_version_and_the_whats_new_link_above_the_admin_row(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("is_admin", [False, True], ids=["user", "admin"])
+def test_main_menu_view_closes_on_the_running_version_and_a_whats_new_text_link_in_a_block_of_their_own(
+    monkeypatch: pytest.MonkeyPatch, lang: str, is_admin: bool
 ):
-    monkeypatch.setattr(running_version.RunningVersionState, "version", "v3.0.0")
+    monkeypatch.setattr(running_version.RunningVersionState, "version", None)
     monkeypatch.setattr(docs_links.DocsState, "base_url", STAGING_DOCS_URL)
+    ctx = RenderContext(lang=lang, is_admin=is_admin)
+    without_version = factory.main_menu_view(ctx).rich_message().html
 
-    view = factory.main_menu_view(RenderContext(lang="en", is_admin=True))
+    monkeypatch.setattr(running_version.RunningVersionState, "version", "v3.0.0")
 
-    whats_new = f"""<tg-button type="url" url="{STAGING_DOCS_URL}/whats-new/">What's new</tg-button>"""
-    assert view.message.html.endswith(f"<footer>Mitup v3.0.0 · {whats_new}</footer>")
-    assert view.menu == [[ButtonConfig(text=AdminMessages.BUTTON_ADMIN.text(lang="en"), callback_data=cb.ADMIN_MENU)]]
+    whats_new = f'<a href="{STAGING_DOCS_URL}/whats-new/">{MainMenuMessages.WHATS_NEW.rich(lang=lang).html}</a>'
+    footer = f"<hr/><footer>Mitup v3.0.0 · {whats_new}</footer>"
+    assert factory.main_menu_view(ctx).rich_message().html == without_version + footer
 
 
 def test_main_menu_view_shows_no_version_and_no_whats_new_link_when_no_version_is_configured(
@@ -168,7 +171,7 @@ def test_main_menu_view_help_chip_opens_the_help_screen(lang: str):
 def test_main_menu_view_hides_admin_button_by_default(lang: str):
     view = factory.main_menu_view(RenderContext(lang=lang))
 
-    assert view.menu == []
+    assert str(cb.ADMIN_MENU) not in view.rich_message().html
 
 
 def test_main_menu_view_default_keyboard_matches_non_admin(lang: str):
@@ -177,11 +180,13 @@ def test_main_menu_view_default_keyboard_matches_non_admin(lang: str):
     )
 
 
-def test_main_menu_view_appends_admin_button_for_admins(lang: str):
-    view = factory.main_menu_view(RenderContext(lang=lang, is_admin=True))
+def test_main_menu_view_appends_admin_button_for_admins(monkeypatch: pytest.MonkeyPatch, lang: str):
+    monkeypatch.setattr(running_version.RunningVersionState, "version", None)
+    for_user = factory.main_menu_view(RenderContext(lang=lang)).rich_message().html
+    for_admin = factory.main_menu_view(RenderContext(lang=lang, is_admin=True)).rich_message().html
 
-    assert view.menu == [[ButtonConfig(text=AdminMessages.BUTTON_ADMIN.text(lang=lang), callback_data=cb.ADMIN_MENU)]]
-    assert view.message == factory.main_menu_view(RenderContext(lang=lang)).message
+    admin = [ButtonConfig(text=AdminMessages.BUTTON_ADMIN.text(lang=lang), callback_data=cb.ADMIN_MENU)]
+    assert for_admin == f"{for_user}<hr/>{button_row_content(admin).html}"
 
 
 def test_help_view_heads_the_screen_and_says_what_it_is_for(lang: str):

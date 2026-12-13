@@ -6,6 +6,8 @@ from pathlib import Path
 
 from showcase import annotated, group_header, place
 
+from mitup_bot import docs_links
+
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "user-guide"
 
@@ -35,6 +37,7 @@ def fill_all():
                 ("📂 Active · 2", "Your lists", "right"),
                 ("⚙️ Settings<", "Account", "left"),
             ],
+            rename=[(docs_links.whats_new_url(), "../whats-new/index.md")],
         ),
     )
     place(
