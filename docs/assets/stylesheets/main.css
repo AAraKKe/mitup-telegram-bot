@@ -54,13 +54,22 @@ html, body {
   --md-typeset-a-color:         var(--blue-deep);
   --md-typeset-mark-color:      rgba(255, 200, 80, 0.4);
 
-  --md-code-bg-color:           #0E1A23;
+  --code-muted:                 #9DB2BF;
+  --md-code-bg-color:           var(--ink);
+  --md-code-bg-color--light:    var(--ink);
+  --md-code-bg-color--lighter:  var(--ink);
   --md-code-fg-color:           #E6F0F6;
-  --md-code-hl-comment-color:   #5A6E7A;
+  --md-code-hl-comment-color:   #8296A2;
   --md-code-hl-keyword-color:   #FFC850;
   --md-code-hl-string-color:    #6FD3A4;
   --md-code-hl-number-color:    #62B3DD;
   --md-code-hl-function-color:  #93B3D8;
+  --md-code-hl-constant-color:  #B3A4F5;
+  --md-code-hl-special-color:   #F06090;
+  --md-code-hl-operator-color:  var(--code-muted);
+  --md-code-hl-punctuation-color: var(--code-muted);
+  --md-code-hl-variable-color:  var(--code-muted);
+  --md-code-hl-generic-color:   var(--code-muted);
 
   --md-footer-bg-color:         var(--paper-2);
   --md-footer-bg-color--dark:   var(--ink);
@@ -101,6 +110,13 @@ html, body {
   color: #E6F0F6;
   border-radius: 12px !important;
   box-shadow: 0 8px 24px -16px rgba(14,26,35,0.6);
+}
+.md-typeset .md-code__button {
+  color: var(--code-muted);
+}
+.md-typeset .md-code__button:hover,
+.md-typeset .md-code__button:focus-visible {
+  color: var(--md-accent-fg-color);
 }
 
 /* Buttons */

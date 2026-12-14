@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Developer CLI for the mitup-telegram-bot repository"
 requires-python = "==3.14.*"
 dependencies = [
-    "typer==0.27.3",
+    "typer==0.29.3",
     "httpx==0.28.1",
     "pyyaml==6.0.4",
     "rich==15.0.0",
@@ -17,8 +17,8 @@ dependencies = [
     "mitup-telegram",
     # deploy/publish-docs drive AWS directly (boto3 provided by the Lambda
     # runtime in production, so it is not a bot runtime dependency).
-    "boto3==1.43.123",
-    "boto3-stubs[cloudfront,ecs,lambda]==1.43.123",
+    "boto3==1.44.19",
+    "boto3-stubs[cloudfront,ecs,lambda]==1.44.19",
 ]
 
 [project.scripts]

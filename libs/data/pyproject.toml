@@ -5,7 +5,7 @@ description = "Persistence layer for mitup-telegram-bot: SQLModel tables, the as
 requires-python = "==3.14.*"
 dependencies = [
     "sqlmodel==0.0.50",
-    "sqlalchemy[asyncio]==2.1.9",
+    "sqlalchemy[asyncio]==2.1.10",
     "psycopg[binary]==3.3.9",
     "alembic==1.20.1",
     "pydantic==2.14.4",
