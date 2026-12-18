@@ -125,7 +125,7 @@ async def test_get_timezone_by_address_success(
     metrics: MetricAssertions,
 ):
     geocode_client.geocode.return_value = COORDIDATES_FROM_LOCATION
-    timezone_client.timezone.return_value = {"timeZoneId": "America/New_York"}
+    timezone_client.timezone.return_value = {"status": "OK", "timeZoneId": "America/New_York"}
 
     timezone = await timezone_api.get_timezone_by_address("New York", context)
 
@@ -180,8 +180,16 @@ async def test_get_timezone_by_address_returns_none_when_geocode_finds_nothing(
     )
 
 
-async def test_get_timezone_by_location_success(timezone_client, context: StubMitupContext, metrics: MetricAssertions):
-    timezone_client.timezone.return_value = {"timeZoneId": "America/Los_Angeles"}
+async def test_get_timezone_by_location_success(
+    timezone_client: mock.MagicMock, context: StubMitupContext, metrics: MetricAssertions
+):
+    timezone_client.timezone.return_value = {
+        "dstOffset": 0,
+        "rawOffset": -28800,
+        "status": "OK",
+        "timeZoneId": "America/Los_Angeles",
+        "timeZoneName": "Pacific Standard Time",
+    }
 
     timezone = await timezone_api.get_timezone_by_location(34.0522, -118.2437, context)
 
@@ -225,13 +233,14 @@ async def test_get_coordinates_raise_incorrect_geocode_key_error(geocode_client,
     assert warnings[0]["exc_info"] is error
 
 
-async def test_get_timezone_by_location_returns_none_when_coordinates_map_to_no_zone(
-    timezone_client, context: StubMitupContext, metrics: MetricAssertions
+async def test_get_timezone_by_location_names_coordinates_without_timezone_on_zero_results(
+    timezone_client: mock.MagicMock, context: StubMitupContext, metrics: MetricAssertions
 ):
-    timezone_client.timezone.return_value = None
+    """Google answers ZERO_RESULTS for open water: the user's pick, so they are asked again."""
+    timezone_client.timezone.return_value = {"status": "ZERO_RESULTS"}
 
     assert (
-        await timezone_api.get_timezone_by_location(34.0522, -118.2437, context)
+        await timezone_api.get_timezone_by_location(0.68, 0.0, context)
         is TimezoneLookupFailure.COORDINATES_WITHOUT_TIMEZONE
     )
 
@@ -239,9 +248,63 @@ async def test_get_timezone_by_location_returns_none_when_coordinates_map_to_no_
     metrics.assert_emitted(
         name=MetricKey.ERROR,
         dimensions={"Feature": str(Feature.SET_TIMEZONE)},
-        properties={"reason": "invalid_google_timezone_response"},
+        properties={"reason": "coordinates_without_timezone"},
         value=1,
         unit=MetricUnit.COUNT,
+        times=1,
+    )
+
+
+@pytest.mark.parametrize(
+    "response, error_fields, error_types",
+    [
+        pytest.param({"status": "OK"}, ["OK.timeZoneId"], ["missing"], id="ok_without_id"),
+        pytest.param(
+            {"status": "OK", "timeZoneId": "Mars/Olympus_Mons"}, ["OK.timeZoneId"], ["value_error"], id="unknown_zone"
+        ),
+        pytest.param({"status": "OK", "timeZoneId": ""}, ["OK.timeZoneId"], ["value_error"], id="empty_id"),
+        pytest.param({"status": "OK", "timeZoneId": "a" * 300}, ["OK.timeZoneId"], ["value_error"], id="long_id"),
+        pytest.param({"status": "OK", "timeZoneId": None}, ["OK.timeZoneId"], ["string_type"], id="non_string_id"),
+        pytest.param({"timeZoneId": "Europe/Madrid"}, [""], ["union_tag_not_found"], id="missing_status"),
+        pytest.param({"status": "INVALID_REQUEST"}, [""], ["union_tag_invalid"], id="unexpected_status"),
+        pytest.param(
+            {"status": None, "timeZoneId": "Europe/Madrid"}, [""], ["union_tag_invalid"], id="non_string_status"
+        ),
+        pytest.param(None, [""], ["model_attributes_type"], id="no_body"),
+    ],
+)
+async def test_get_timezone_by_location_names_an_unreadable_response_unusable(
+    response: object,
+    error_fields: list[str],
+    error_types: list[str],
+    timezone_client: mock.MagicMock,
+    context: StubMitupContext,
+    metrics: MetricAssertions,
+):
+    """A body that names no zone this system knows comes back as a failure, never as an id."""
+    timezone_client.timezone.return_value = response
+
+    with capture_logs() as logs:
+        failure = await timezone_api.get_timezone_by_location(34.0522, -118.2437, context)
+
+    assert failure is TimezoneLookupFailure.TIMEZONE_RESPONSE_UNUSABLE
+    # The type tells an unknown zone apart from a missing id, which share the path.
+    parse_failures = [entry for entry in logs if entry["event"] == "Google response could not be parsed"]
+    assert len(parse_failures) == 1
+    assert parse_failures[0]["log_level"] == "warning"
+    assert parse_failures[0]["api_method"] == "timezone"
+    assert parse_failures[0]["reason"] == "schema_mismatch"
+    assert parse_failures[0]["error_fields"] == error_fields
+    assert parse_failures[0]["error_types"] == error_types
+
+    await context.metrics.flush()
+    metrics.assert_emitted(
+        name=MetricKey.ERROR,
+        dimensions={"Feature": str(Feature.SET_TIMEZONE)},
+        properties={"reason": "timezone_response_unusable"},
+        value=1,
+        unit=MetricUnit.COUNT,
+        times=1,
     )
 
 

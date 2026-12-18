@@ -76,5 +76,10 @@ def test_parse_timezone_returns_none_for_a_zone_the_system_does_not_carry():
     assert parse_timezone("Invalid/Timezone") is None
 
 
+@pytest.mark.parametrize("name", ["", "/UTC", "a" * 300], ids=["empty", "absolute_path", "too_long_for_a_file_name"])
+def test_parse_timezone_returns_none_for_a_name_zoneinfo_cannot_look_up(name: str):
+    assert parse_timezone(name) is None
+
+
 def test_utc_timezone_names_utc():
     assert UTC_TIMEZONE.key == "UTC"

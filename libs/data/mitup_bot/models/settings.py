@@ -93,8 +93,8 @@ class Settings(BaseModel, SQLModel, table=True):
     def tz(self) -> ZoneInfo:
         zone = parse_timezone(self.timezone)
         if zone is None:
-            # Nothing validates the stored id against the zone database on the way in, so a row can
-            # name a zone this system does not carry.
+            # A stored id can outlive the zone database it was validated against, so a row can name a
+            # zone this system does not carry.
             log.warning("Invalid timezone, falling back to UTC", timezone=self.timezone, user_id=self.user_id)
             return UTC_TIMEZONE
         return zone

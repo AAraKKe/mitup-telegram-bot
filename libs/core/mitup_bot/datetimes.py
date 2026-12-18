@@ -47,5 +47,5 @@ def parse_timezone(name: str) -> ZoneInfo | None:
     """
     try:
         return ZoneInfo(name)
-    except ZoneInfoNotFoundError:
+    except ZoneInfoNotFoundError, ValueError, OSError:
         return None

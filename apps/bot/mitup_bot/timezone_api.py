@@ -1,12 +1,14 @@
 import asyncio
 from enum import Enum, StrEnum, auto
+from typing import Annotated, Literal
 
 import googlemaps
 import structlog
 from googlemaps import Client
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from mitup_bot.config import GoogleApiConfig
+from mitup_bot.datetimes import parse_timezone
 from mitup_bot.exceptions import (
     GeocodeClientAlreadyInitializedError,
     GeocodeClientNotConfiguredError,
@@ -43,6 +45,28 @@ class GeocodingResponse(BaseModel):
     geometry: GeocodingGeometry
 
 
+class TimezoneFoundResponse(BaseModel):
+    status: Literal["OK"]
+    time_zone_id: str = Field(alias="timeZoneId")
+
+    @field_validator("time_zone_id")
+    @classmethod
+    def known_to_this_system(cls, time_zone_id: str) -> str:
+        if parse_timezone(time_zone_id) is None:
+            raise ValueError("Unknown timezone id")
+        return time_zone_id
+
+
+class TimezoneNotFoundResponse(BaseModel):
+    status: Literal["ZERO_RESULTS"]
+
+
+# The googlemaps client raises for every other status, so these two shapes are all a body can take.
+TimezoneResponse = TypeAdapter(
+    Annotated[TimezoneFoundResponse | TimezoneNotFoundResponse, Field(discriminator="status")]
+)
+
+
 class TimezoneLookupFailure(Enum):
     """Why a lookup produced no timezone. Callers bind it as `reason` on the line they log.
 
@@ -55,6 +79,7 @@ class TimezoneLookupFailure(Enum):
     ADDRESS_NOT_GEOCODED = "address_not_geocoded"
     GEOCODE_RESPONSE_UNUSABLE = "geocode_response_unusable"
     COORDINATES_WITHOUT_TIMEZONE = "coordinates_without_timezone"
+    TIMEZONE_RESPONSE_UNUSABLE = "timezone_response_unusable"
 
 
 class TimezoneInputMethod(StrEnum):
@@ -129,7 +154,7 @@ async def get_timezone_by_address(address: str, context: TMitupContext) -> str |
 async def get_timezone_by_location(
     latitude: float, longitude: float, context: TMitupContext
 ) -> str | TimezoneLookupFailure:
-    """Resolve a coordinate pair to a timezone ID, or name why Google mapped it to no zone."""
+    """Resolve a coordinate pair to a timezone ID this system knows, or name why it resolved to none."""
 
     client = timezone_client()
     try:
@@ -144,20 +169,32 @@ async def get_timezone_by_location(
             # The Google client is requests-based and blocking, so the call runs off the event
             # loop: on the default single-update cap it would otherwise stall every other update
             # for two round-trips to Google while someone types an address.
-            timezone = await asyncio.to_thread(client.timezone, (latitude, longitude))  # type: ignore
+            response = await asyncio.to_thread(client.timezone, (latitude, longitude))  # type: ignore
     except googlemaps.exceptions.ApiError as e:
         # Covers any Google-side rejection — quota, auth, upstream 5xx — not only a bad key; the
         # log line preserves what Google actually answered.
         log.warning("Google timezone API call failed", exc_info=e)
         raise IncorrectTimezoneKeyError() from e
 
-    if timezone is None:
-        context.put_feature_metric(
-            Feature.SET_TIMEZONE, name=MetricKey.ERROR, properties={"reason": "invalid_google_timezone_response"}
+    try:
+        timezone_response = TimezoneResponse.validate_python(response)
+    except ValidationError as error:
+        # Paths and error types only: a rendered validation error carries the values it rejected.
+        log.warning(
+            "Google response could not be parsed",
+            api_method=TIMEZONE_API_METHOD,
+            error_fields=[".".join(str(part) for part in item["loc"]) for item in error.errors()],
+            error_types=[item["type"] for item in error.errors()],
+            reason="schema_mismatch",
         )
-        return TimezoneLookupFailure.COORDINATES_WITHOUT_TIMEZONE
+        failure = TimezoneLookupFailure.TIMEZONE_RESPONSE_UNUSABLE
+    else:
+        if isinstance(timezone_response, TimezoneFoundResponse):
+            return timezone_response.time_zone_id
+        failure = TimezoneLookupFailure.COORDINATES_WITHOUT_TIMEZONE
 
-    return timezone["timeZoneId"]
+    context.put_feature_metric(Feature.SET_TIMEZONE, name=MetricKey.ERROR, properties={"reason": failure.value})
+    return failure
 
 
 async def get_coordinates(address: str, context: TMitupContext) -> GeocodingLocation | TimezoneLookupFailure:

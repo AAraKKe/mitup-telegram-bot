@@ -185,7 +185,7 @@ async def test_registration_timezone_location_handler_reprompts_when_google_maps
 ):
     mock_session.add_object(user_with_settings, "tg_user_id")
     original_timezone = user_with_settings.settings.timezone
-    timezone_client.timezone.return_value = None
+    timezone_client.timezone.return_value = {"status": "ZERO_RESULTS"}
 
     result = await claimed_state(registration_timezone_location_message_handler(update, context))
 

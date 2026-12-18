@@ -26,6 +26,13 @@ from tests.helpers import MetricAssertions, StubMitupContext, UpdateRequest, log
 from tests.helpers.stub_db import MockDbSession
 
 
+def expected_retry_view(lang: str) -> MitupView:
+    return MitupView(
+        message=RegistrationMessages.TIMEZONE_FAIL.rich(lang=lang),
+        menu=[[ButtonConfig(text=ButtonMessages.CANCEL.text(lang=lang), callback_data=cb.CANCEL_SETTINGS)]],
+    )
+
+
 async def test_callback_query_settings_is_called_with_settings_view(
     update: Update, context: StubMitupContext, user_with_settings: User, mock_session: MockDbSession
 ):
@@ -136,18 +143,7 @@ async def test_settings_timezone_message_handler_log_with_incorrect_timezone(
     assert log_record(caplog, "Settings step retried").__dict__["reason"] == "address_not_geocoded"
     assert caplog.records[0].__dict__["user_id"] == user_with_settings.db_id
 
-    view = MitupView(
-        message=RegistrationMessages.TIMEZONE_FAIL.rich(lang=user_with_settings.lang),
-        menu=[
-            [
-                ButtonConfig(
-                    text=ButtonMessages.CANCEL.text(lang=user_with_settings.lang),
-                    callback_data=cb.CANCEL_SETTINGS,
-                )
-            ]
-        ],
-    )
-    context.api.assert_send_message_called(update, view)
+    context.api.assert_send_message_called(update, expected_retry_view(user_with_settings.lang))
     assert result == ConversationSettingsState.TIMEZONE
 
 
@@ -202,18 +198,28 @@ async def test_edit_timezone_location_log_excludes_coordinates(
     assert log_record(caplog, "Settings step retried").__dict__["reason"] == "coordinates_without_timezone"
     assert caplog.records[0].__dict__["user_id"] == user_with_settings.db_id
 
-    view = MitupView(
-        message=RegistrationMessages.TIMEZONE_FAIL.rich(lang=user_with_settings.lang),
-        menu=[
-            [
-                ButtonConfig(
-                    text=ButtonMessages.CANCEL.text(lang=user_with_settings.lang),
-                    callback_data=cb.CANCEL_SETTINGS,
-                )
-            ]
-        ],
-    )
-    context.api.assert_send_message_called(update, view)
+    context.api.assert_send_message_called(update, expected_retry_view(user_with_settings.lang))
+    assert result == ConversationSettingsState.TIMEZONE
+
+
+@pytest.mark.parametrize("update", [UpdateRequest(location=Location(longitude=0.0, latitude=0.68))], indirect=True)
+async def test_settings_timezone_location_reprompts_when_google_maps_no_zone(
+    mock_session: MockDbSession,
+    update: Update,
+    context: StubMitupContext,
+    user_with_settings: User,
+):
+    """Open water answers ZERO_RESULTS: the user is asked again and their timezone stays."""
+    mock_session.add_object(user_with_settings, "tg_user_id")
+    original_timezone = user_with_settings.settings.timezone
+
+    with mock.patch("mitup_bot.timezone_api.timezone_client") as timezone_client_factory:
+        timezone_client_factory.return_value.timezone.return_value = {"status": "ZERO_RESULTS"}
+        result = await settings_timezone_location_message_handler(update, context)
+
+    timezone_client_factory.return_value.timezone.assert_called_once_with((0.68, 0.0))
+    context.api.assert_send_message_called(update, expected_retry_view(user_with_settings.lang))
+    assert user_with_settings.settings.timezone == original_timezone
     assert result == ConversationSettingsState.TIMEZONE
 
 
