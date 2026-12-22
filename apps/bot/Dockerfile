@@ -4,7 +4,7 @@
 #   stage 2 carries only the resulting virtualenv onto a clean base.
 
 # ---- Stage 1: builder ----------------------------------------------------------------------
-FROM python:3.14.10-slim-bookworm AS builder
+FROM python:3.14.11-slim-bookworm AS builder
 
 # uv drives the install. UV_PYTHON_DOWNLOADS=never keeps it on this base image's single system
 # interpreter, so the venv we copy to stage 2 links to a python that also exists there.
@@ -49,7 +49,7 @@ RUN --mount=type=bind,source=tools/mb/src/mb/prune_babel_locales.py,target=/opt/
     /opt/venv/bin/python /opt/image-build/prune_babel_locales.py --in-place
 
 # ---- Stage 2: runtime ----------------------------------------------------------------------
-FROM python:3.14.10-slim-bookworm AS runtime
+FROM python:3.14.11-slim-bookworm AS runtime
 
 WORKDIR /mitup-telegram-bot
 

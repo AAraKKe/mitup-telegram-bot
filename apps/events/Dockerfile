@@ -6,7 +6,7 @@
 # repo + task-definition image swap + an --events-image flag on `mb deploy`). See MR / issue #247.
 
 # ---- Stage 1: builder ----------------------------------------------------------------------
-FROM python:3.14.10-slim-bookworm AS builder
+FROM python:3.14.11-slim-bookworm AS builder
 
 RUN pip install --no-cache-dir uv==0.13.9
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
@@ -44,7 +44,7 @@ RUN --mount=type=bind,source=tools/mb/src/mb/prune_babel_locales.py,target=/opt/
     /opt/venv/bin/python /opt/image-build/prune_babel_locales.py --in-place
 
 # ---- Stage 2: runtime ----------------------------------------------------------------------
-FROM python:3.14.10-slim-bookworm AS runtime
+FROM python:3.14.11-slim-bookworm AS runtime
 
 WORKDIR /mitup-telegram-bot
 
