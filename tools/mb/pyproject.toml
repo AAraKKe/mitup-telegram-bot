@@ -6,7 +6,7 @@ requires-python = "==3.14.*"
 dependencies = [
     "typer==0.29.3",
     "httpx==0.28.1",
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
     "rich==15.0.0",
     "pydantic==2.14.4",
     # mb owns the dev/CI tooling natively and introspects the bot's message
@@ -17,8 +17,8 @@ dependencies = [
     "mitup-telegram",
     # deploy/publish-docs drive AWS directly (boto3 provided by the Lambda
     # runtime in production, so it is not a bot runtime dependency).
-    "boto3==1.44.19",
-    "boto3-stubs[cloudfront,ecs,lambda]==1.44.19",
+    "boto3==1.45.0",
+    "boto3-stubs[cloudfront,ecs,lambda]==1.44.23",
 ]
 
 [project.scripts]

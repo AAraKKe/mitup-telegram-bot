@@ -1,0 +1,2 @@
+<!-- This file has no merge request number in its name because the tool that wrote it ran before the merge request existed. `mb release prepare` renames it to <MR number>.internal.md and removes this comment. -->
+Dependencies are updated: boto3 to 1.45.0, boto3-stubs to 1.44.23, deepdiff to 9.3.0, fastapi to 0.168.1, psycopg to 3.3.10, pytest-xdist to 3.9.0, pyyaml to 6.0.5, uvicorn to 0.57.0, zensical to 0.1.6.
