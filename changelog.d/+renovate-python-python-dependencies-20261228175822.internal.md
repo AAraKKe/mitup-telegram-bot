@@ -1,0 +1,2 @@
+<!-- This file has no merge request number in its name because the tool that wrote it ran before the merge request existed. `mb release prepare` renames it to <MR number>.internal.md and removes this comment. -->
+Dependencies are updated: boto3 to 1.45.5, boto3-stubs to 1.45.5, debugpy to 1.8.23, fastapi to 0.168.4, sqlmodel to 0.0.51, ty to 1.5.0, typer to 0.29.5, uvicorn to 0.58.0, zensical to 0.1.7.
