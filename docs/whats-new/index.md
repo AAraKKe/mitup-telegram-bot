@@ -9,6 +9,28 @@ Every release of Mitup gets a section here, newest first. Each one opens with wh
 
 <!-- releases -->
 
+## v3.1.1
+
+_28 December 2026_
+
+The boring kind of release. Every so often we update the software Mitup is built on, and there is nothing here you'd notice. Go argue about where to eat instead.
+
+??? note "Full changelog"
+
+    **Fixed**
+
+    - Sharing a location over the sea when setting your timezone asks you to try again instead of showing an error. ([!829](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/829))
+
+    **Under the hood**
+
+    - Dependencies are updated: boto3 to 1.44.19, boto3-stubs to 1.44.19, deepdiff to 9.2.1, fastapi to 0.165.2, sqlalchemy to 2.1.10, typer to 0.29.3, uvicorn to 0.56.0, zensical to 0.1.5. ([!826](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/826))
+    - The copy button on code blocks in the documentation has no grey box around it, and punctuation, comments and built-in words are light enough to read. ([!826](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/826))
+    - Dependencies are updated: cryptography to 51.0.1, ty to 1.4.0. ([!827](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/827))
+    - The lock file is refreshed with the latest compatible dependency versions. ([!828](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/828), [!833](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/833))
+    - Dependencies are updated: boto3 to 1.45.0, boto3-stubs to 1.44.23, deepdiff to 9.3.0, fastapi to 0.168.1, psycopg to 3.3.10, pytest-xdist to 3.9.0, pyyaml to 6.0.5, uvicorn to 0.57.0, zensical to 0.1.6. ([!830](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/830))
+    - Dependencies are updated: python to 3.14.11. ([!831](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/831))
+    - Dependencies are updated: boto3 to 1.45.5, boto3-stubs to 1.45.5, debugpy to 1.8.23, fastapi to 0.168.4, sqlmodel to 0.0.51, ty to 1.5.0, typer to 0.29.5, uvicorn to 0.58.0, zensical to 0.1.7. ([!832](https://gitlab.com/meetupbot/mitup-telegram-bot/-/merge_requests/832))
+
 ## v3.1.0
 
 _13 December 2026_
